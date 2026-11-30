@@ -1,0 +1,1 @@
+py -c "import sqlite3; conn = sqlite3.connect('finances.db'); cur = conn.cursor(); cur.execute('ALTER TABLE transacoes ADD COLUMN categoria VARCHAR(100)'); conn.commit(); conn.close()"

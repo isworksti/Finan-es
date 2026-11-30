@@ -136,3 +136,87 @@ def calcular_comprometido(transacoes, dia_fechamento=None, faturas_pagas=None) -
             abatimentos += float(t.valor)
 
     return max(0.0, compras - abatimentos)
+
+def calcular_resumo_orcamentos(
+    orcamentos: list,
+    transacoes: list,
+    mes: int,
+    ano: int,
+) -> list[dict]:
+    """Consolida limite, gasto do mês/ano, saldo restante e percentual por categoria."""
+    gastos_por_chave: dict[str, dict] = {}
+
+    for t in transacoes:
+        if getattr(t, "tipo", None) != "Saída":
+            continue
+        dt = getattr(t, "data", None)
+        if not dt or dt.month != int(mes) or dt.year != int(ano):
+            continue
+
+        categoria_raw = getattr(t, "categoria", None)
+        categoria = (
+            categoria_raw.strip()
+            if isinstance(categoria_raw, str) and categoria_raw.strip()
+            else "Sem categoria"
+        )
+        chave = categoria.casefold()
+        valor = float(getattr(t, "valor", 0.0) or 0.0)
+
+        if chave not in gastos_por_chave:
+            gastos_por_chave[chave] = {"categoria": categoria, "gasto": 0.0}
+        gastos_por_chave[chave]["gasto"] = round(gastos_por_chave[chave]["gasto"] + valor, 2)
+
+    limites_por_chave: dict[str, dict] = {}
+    for orc in orcamentos:
+        cat_raw = getattr(orc, "categoria", None)
+        cat = (
+            cat_raw.strip()
+            if isinstance(cat_raw, str) and cat_raw.strip()
+            else "Sem categoria"
+        )
+        chave = cat.casefold()
+        limite = float(getattr(orc, "valor_limite", 0.0) or 0.0)
+
+        if chave not in limites_por_chave:
+            limites_por_chave[chave] = {"categoria": cat, "limite": 0.0}
+        limites_por_chave[chave]["limite"] = round(limites_por_chave[chave]["limite"] + limite, 2)
+
+    resumo: list[dict] = []
+    chaves_vistas: set[str] = set()
+
+    for chave, info_orc in limites_por_chave.items():
+        cat = info_orc["categoria"]
+        limite = info_orc["limite"]
+        gasto = gastos_por_chave.get(chave, {}).get("gasto", 0.0)
+        restante = round(limite - gasto, 2)
+        percentual = (
+            round((gasto / limite) * 100.0, 2)
+            if limite > 0
+            else (100.0 if gasto > 0 else 0.0)
+        )
+
+        chaves_vistas.add(chave)
+        resumo.append({
+            "categoria": cat,
+            "limite": limite,
+            "gasto": gasto,
+            "restante": restante,
+            "percentual": percentual,
+            "estourou": limite > 0 and gasto > limite,
+        })
+
+    for chave, info_gasto in gastos_por_chave.items():
+        if chave in chaves_vistas:
+            continue
+        cat = info_gasto["categoria"]
+        gasto = info_gasto["gasto"]
+        resumo.append({
+            "categoria": cat,
+            "limite": 0.0,
+            "gasto": gasto,
+            "restante": round(-gasto, 2),
+            "percentual": 100.0 if gasto > 0 else 0.0,
+            "estourou": False,
+        })
+
+    return resumo

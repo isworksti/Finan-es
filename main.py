@@ -2,8 +2,8 @@ import flet as ft
 from database.connection import Base, engine
 from database.migracoes import aplicar_migracoes
 import database.models  # noqa: F401  (registra todas as tabelas, inclusive faturas_mensais)
-from views.dashboard_view import DashboardView
-from views.selecao_perfil_view import SelecaoPerfilView
+from views.components.dashboard.dashboard_view import DashboardView
+from views.components.perfil.selecao_perfil_view import SelecaoPerfilView
 
 Base.metadata.create_all(bind=engine)
 aplicar_migracoes(engine)  # acrescenta colunas novas em bancos antigos, sem perder dados

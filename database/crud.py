@@ -8,6 +8,7 @@ from database.models import (
     ContaRecorrente,
     FaturaMensal,
     HistoricoLimite,
+    OrcamentoCategoria,
     PagamentoConta,
     Perfil,
     Transacao,
@@ -47,6 +48,95 @@ MAPA_MESES = {m[1]: int(m[0]) for m in MESES}
 
 # --- AUXILIARES ---
 
+NOMES_MESES = {m[0]: m[1] for m in MESES}
+
+
+def _resolver_mes_ano_fechamento_cartao(cartao, mes: int, ano: int) -> tuple[int, int]:
+    """Retorna sempre o mês e ano anteriores a (mes, ano) para nomear a fatura."""
+    mes_int = int(mes)
+    ano_int = int(ano)
+
+    if mes_int == 1:
+        return 12, ano_int - 1
+
+    return mes_int - 1, ano_int
+
+
+def pagar_fatura_mensal(
+    cartao_id: int,
+    mes: int,
+    ano: int,
+    valor_pago: float,
+    data_pagamento: date | None = None,
+    forma_pagamento: str = "PIX",
+    status_fatura: str = "Paga",
+) -> bool:
+    """
+    Marca a fatura (mes, ano) como 'Paga' e lança o pagamento como 'Saída'
+    nos lançamentos gerais usando o mês de fechamento na descrição ('Fatura <Mês>')
+    e na data de fallback quando data_pagamento não for informada.
+    """
+    valor = float(valor_pago or 0.0)
+    if valor <= 0:
+        return False
+
+    forma_caixa = forma_pagamento if not eh_credito(forma_pagamento) else "PIX"
+
+    with obter_sessao() as db:
+        cartao = db.query(CartaoCredito).filter(CartaoCredito.id == cartao_id).first()
+        perfil_id = getattr(cartao, "perfil_id", None)
+        if not perfil_id:
+            return False
+
+        mes_fech, ano_fech = _resolver_mes_ano_fechamento_cartao(cartao, mes, ano)
+        nome_mes_fech = NOMES_MESES.get(str(mes_fech), str(mes_fech))
+        descricao = f"Fatura {nome_mes_fech}"
+
+        db.query(Transacao).filter(
+            Transacao.perfil_id == cartao.perfil_id,
+            Transacao.cartao_id.is_(None),
+            Transacao.tipo == "Saída",
+            Transacao.descricao == descricao,
+            extract("year", Transacao.data) == ano_fech,
+        ).delete(synchronize_session=False)
+
+        dt_pgto = data_pagamento or date(ano_fech, mes_fech, 1)
+
+        fatura = (
+            db.query(FaturaMensal)
+            .filter(
+                FaturaMensal.cartao_id == cartao_id,
+                FaturaMensal.mes == mes,
+                FaturaMensal.ano == ano,
+            )
+            .first()
+        )
+        if not fatura:
+            fatura = FaturaMensal(
+                cartao_id=cartao_id,
+                mes=mes,
+                ano=ano,
+                status=status_fatura,
+                valor_pago=valor,
+            )
+            db.add(fatura)
+        else:
+            fatura.status = status_fatura
+            fatura.valor_pago = float(fatura.valor_pago or 0.0) + valor
+
+        lancamento_saida = Transacao(
+            descricao=descricao,
+            valor=valor,
+            tipo="Saída",
+            forma_pagamento=forma_caixa,
+            data=dt_pgto,
+            perfil_id=perfil_id,
+            cartao_id=None,
+            pago=True,
+        )
+        db.add(lancamento_saida)
+        db.commit()
+        return True
 
 def eh_credito(forma_pagto) -> bool:
     if not forma_pagto:
@@ -145,6 +235,43 @@ def calcular_limites_cartao(cartao_id: int) -> dict:
             "disponivel": disponivel,
         }
 
+def reabrir_fatura_mensal(cartao_id: int, mes: int, ano: int) -> bool:
+    """
+    Reabre a fatura (mes, ano) do cartão e remove a transação de saída
+    correspondente ('Fatura <Mês de fechamento>') dos lançamentos gerais.
+    """
+    with obter_sessao() as db:
+        cartao = db.query(CartaoCredito).filter(CartaoCredito.id == cartao_id).first()
+        if not cartao or not getattr(cartao, "perfil_id", None):
+            return False
+
+        fatura = (
+            db.query(FaturaMensal)
+            .filter(
+                FaturaMensal.cartao_id == cartao_id,
+                FaturaMensal.mes == int(mes),
+                FaturaMensal.ano == int(ano),
+            )
+            .first()
+        )
+        if fatura:
+            fatura.status = "Aberta"
+            fatura.valor_pago = 0.0
+
+        mes_fech, ano_fech = _resolver_mes_ano_fechamento_cartao(cartao, mes, ano)
+        nome_mes_fech = NOMES_MESES.get(str(mes_fech), str(mes_fech))
+        descricao_alvo = f"Fatura {nome_mes_fech}"
+
+        db.query(Transacao).filter(
+            Transacao.perfil_id == cartao.perfil_id,
+            Transacao.cartao_id.is_(None),
+            Transacao.tipo == "Saída",
+            Transacao.descricao == descricao_alvo,
+            extract("year", Transacao.data) == ano_fech,
+        ).delete(synchronize_session=False)
+
+        db.commit()
+        return True
 
 def criar_novo_cartao(
     nome: str,
@@ -258,6 +385,108 @@ def atualizar_cartao(
         db.commit()
         return True
 
+def salvar_orcamento_categoria(
+    perfil_id: int,
+    categoria: str,
+    mes: int,
+    ano: int,
+    valor_limite: float,
+) -> OrcamentoCategoria | None:
+    """Cria ou atualiza o limite mensal de uma categoria para o perfil."""
+    categoria_limpa = (categoria or "").strip()
+    limite_float = float(valor_limite)
+    if not perfil_id or not categoria_limpa or limite_float < 0:
+        return None
+
+    with obter_sessao() as db:
+        orcamento = (
+            db.query(OrcamentoCategoria)
+            .filter(
+                OrcamentoCategoria.perfil_id == int(perfil_id),
+                OrcamentoCategoria.categoria == categoria_limpa,
+                OrcamentoCategoria.mes == int(mes),
+                OrcamentoCategoria.ano == int(ano),
+            )
+            .first()
+        )
+
+        if orcamento:
+            orcamento.valor_limite = limite_float
+        else:
+            orcamento = OrcamentoCategoria(
+                perfil_id=int(perfil_id),
+                categoria=categoria_limpa,
+                mes=int(mes),
+                ano=int(ano),
+                valor_limite=limite_float,
+            )
+            db.add(orcamento)
+
+        db.commit()
+        db.refresh(orcamento)
+        return orcamento
+
+def _normalizar_categoria(categoria: str | None) -> str | None:
+    if not categoria:
+        return None
+    limpa = categoria.strip()
+    return limpa or None
+
+def excluir_orcamento_categoria(
+    perfil_id: int,
+    categoria: str,
+    mes: int | None = None,
+    ano: int | None = None,
+    limpar_transacoes: bool = True,
+) -> bool:
+    """
+    Remove o orçamento de uma categoria (do mês/ano informado ou de todos os meses).
+    Se limpar_transacoes=True, define categoria=None nas transações correspondentes
+    para que não fiquem órfãs.
+    """
+    categoria_limpa = (categoria or "").strip()
+    if not perfil_id or not categoria_limpa:
+        return False
+
+    with obter_sessao() as db:
+        filtro_orc = [
+            OrcamentoCategoria.perfil_id == int(perfil_id),
+            OrcamentoCategoria.categoria == categoria_limpa,
+        ]
+        if mes is not None and ano is not None:
+            filtro_orc.extend([
+                OrcamentoCategoria.mes == int(mes),
+                OrcamentoCategoria.ano == int(ano),
+            ])
+
+        removidos = (
+            db.query(OrcamentoCategoria)
+            .filter(*filtro_orc)
+            .delete(synchronize_session=False)
+        )
+
+        if limpar_transacoes:
+            db.query(Transacao).filter(
+                Transacao.perfil_id == int(perfil_id),
+                Transacao.categoria == categoria_limpa,
+            ).update({Transacao.categoria: None}, synchronize_session=False)
+
+        db.commit()
+        return removidos > 0
+
+def listar_orcamentos_mes(perfil_id: int, mes: int, ano: int) -> list[OrcamentoCategoria]:
+    """Lista os orçamentos de categoria de um perfil no mês e ano informados."""
+    with obter_sessao() as db:
+        return (
+            db.query(OrcamentoCategoria)
+            .filter(
+                OrcamentoCategoria.perfil_id == int(perfil_id),
+                OrcamentoCategoria.mes == int(mes),
+                OrcamentoCategoria.ano == int(ano),
+            )
+            .order_by(OrcamentoCategoria.categoria.asc())
+            .all()
+        )
 
 def buscar_historico_limite(cartao_id: int):
     """
@@ -351,42 +580,19 @@ def buscar_transacoes_do_perfil(perfil_id: int):
         )
 
 
-def _mes_ano_fatura(data_dt: date, dia_fechamento: int | None) -> tuple[int, int]:
-    """Retorna (mes, ano) da fatura à qual a transação pertence conforme o dia_fechamento."""
-    if hasattr(data_dt, "date"):
-        data_dt = data_dt.date()
-    ref = data_dt
-    if dia_fechamento and int(data_dt.day) > int(dia_fechamento):
-        ref = data_dt + relativedelta(months=1)
-    return ref.month, ref.year
-
-
 def buscar_transacoes_cartao_periodo(cartao_id: int, mes: int, ano: int):
-    """
-    Retorna as transações vinculadas a um cartão cuja fatura pertence a (mes, ano)
-    de acordo com o dia_fechamento do cartão.
-    """
+    """Retorna as transações vinculadas a um cartão em um mês/ano específico."""
     with obter_sessao() as db:
-        cartao = db.query(CartaoCredito).filter(CartaoCredito.id == cartao_id).first()
-        dia_fechamento = getattr(cartao, "dia_fechamento", None) if cartao else None
-
-        transacoes = (
+        return (
             db.query(Transacao)
-            .filter(Transacao.cartao_id == cartao_id)
+            .filter(
+                Transacao.cartao_id == cartao_id,
+                extract("month", Transacao.data) == mes,
+                extract("year", Transacao.data) == ano,
+            )
             .order_by(Transacao.data.desc(), Transacao.id.desc())
             .all()
         )
-
-        resultado = []
-        for t in transacoes:
-            dt = getattr(t, "data", None)
-            if not dt:
-                continue
-            m_fat, a_fat = _mes_ano_fatura(dt, dia_fechamento)
-            if m_fat == int(mes) and a_fat == int(ano):
-                resultado.append(t)
-
-        return resultado
 
 
 def salvar_transacao(
@@ -398,6 +604,7 @@ def salvar_transacao(
     perfil_id: int,
     cartao_id: int = None,
     parcelas: int = 1,
+    categoria: str = None,
 ):
     """
     Salva uma ou múltiplas transações (em caso de parcelamento).
@@ -417,10 +624,11 @@ def salvar_transacao(
                 if num_parcelas > 1
                 else descricao
             )
-
+            categoria_limpa = _normalizar_categoria(categoria)
             nova_transacao = Transacao(
                 descricao=desc_final,
                 valor=valor_parcela,
+                categoria=categoria_limpa,
                 tipo=tipo,
                 forma_pagamento=forma_pagamento,
                 data=data_parcela,
@@ -440,6 +648,7 @@ def atualizar_transacao(
     forma_pagamento: str,
     data_dt: date,
     cartao_id: int = None,
+    categoria: str = None,
 ):
     with obter_sessao() as session:
         transacao = (
@@ -454,13 +663,14 @@ def atualizar_transacao(
             transacao.tipo = tipo
             transacao.forma_pagamento = forma_pagamento
             transacao.data = data_dt
+            transacao.categoria = _normalizar_categoria(categoria)
             transacao.cartao_id = (
                 cartao_id if eh_credito(forma_pagamento) else None
             )
 
             session.commit()
             return True
-
+            
         return False
 
 
@@ -659,6 +869,7 @@ def obter_contas_do_mes(perfil_id: int, mes: int, ano: int) -> list:
         return resultado
 
 
+
 def salvar_conta_recorrente(
     descricao: str,
     valor: float,
@@ -685,23 +896,14 @@ def salvar_conta_recorrente(
         raise ValueError("O valor deve ser maior que zero.")
     if not 1 <= int(dia_vencimento) <= 31:
         raise ValueError("O dia de vencimento deve estar entre 1 e 31.")
-
-    if total_parcelas is not None:
-        total_parcelas = int(total_parcelas)
-        if total_parcelas < 1:
-            raise ValueError("O número de parcelas deve ser pelo menos 1.")
-        parcela_mes = int(parcela_mes or 1)
-        if not 1 <= parcela_mes <= total_parcelas:
-            raise ValueError(f"A parcela deste mês deve estar entre 1 e {total_parcelas}.")
-    else:
-        parcela_mes = 1
-
     # Se houver parcelamento e não for um reajuste avulso do valor da parcela,
     # divide o valor total informado pelo total de parcelas.
     if total_parcelas is not None and not reajuste:
         valor_parcela = _dividir_centavos(valor_float, total_parcelas)[0]
+        valor_total_salvo = valor_float
     else:
         valor_parcela = valor_float
+        valor_total_salvo = None
 
     data_ancora = data_inicio or date(ano_inicio, mes_inicio, 1)
 
@@ -733,6 +935,7 @@ def salvar_conta_recorrente(
 
             conta.descricao = descricao
             conta.valor = valor_parcela
+            conta.valor_total = valor_total_salvo
             conta.dia_vencimento = int(dia_vencimento)
             conta.forma_pagamento = forma_pagamento
             conta.total_parcelas = total_parcelas
@@ -743,6 +946,7 @@ def salvar_conta_recorrente(
                     perfil_id=perfil_id,
                     descricao=descricao,
                     valor=valor_parcela,
+                    valor_total=valor_total_salvo,
                     dia_vencimento=int(dia_vencimento),
                     forma_pagamento=forma_pagamento,
                     data_inicio=data_ancora,
@@ -799,10 +1003,12 @@ def alternar_pagamento_conta(conta_id: int, mes: int, ano: int, pago: bool) -> b
                 )
                 if numero is not None:
                     descricao_lancamento = f"{conta.descricao} ({numero}/{conta.total_parcelas})"
-                    # Se o valor total original foi dividido em parcelas, ajusta o resto
-                    # de centavos na última parcela para manter o total exato.
-                    valor_total_estimado = round(conta.valor * conta.total_parcelas, 2)
-                    parcelas_divididas = _dividir_centavos(valor_total_estimado, conta.total_parcelas)
+                    base_total = (
+                        conta.valor_total
+                        if getattr(conta, "valor_total", None) is not None
+                        else round(conta.valor * conta.total_parcelas, 2)
+                    )
+                    parcelas_divididas = _dividir_centavos(base_total, conta.total_parcelas)
                     if 1 <= numero <= len(parcelas_divididas):
                         valor_lancamento = parcelas_divididas[numero - 1]
 

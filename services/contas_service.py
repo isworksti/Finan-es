@@ -100,3 +100,52 @@ def projetar_competencias(
             }
         )
     return projecao
+
+def calcular_resumo_orcamentos(orcamentos, transacoes, mes: int, ano: int) -> list[dict]:
+    """Consolida o gasto mensal por categoria e compara com o limite definido."""
+    limites_por_categoria: dict[str, float] = {}
+    for orc in orcamentos:
+        cat = (getattr(orc, "categoria", None) or "").strip()
+        if not cat:
+            continue
+        limites_por_categoria[cat] = round(
+            limites_por_categoria.get(cat, 0.0) + float(getattr(orc, "valor_limite", 0.0) or 0.0),
+            2,
+        )
+
+    gastos_por_categoria: dict[str, float] = {}
+    for tx in transacoes:
+        tipo = getattr(tx, "tipo", None)
+        if tipo != "Saída":
+            continue
+        data_tx = getattr(tx, "data", None)
+        if not data_tx or getattr(data_tx, "month", None) != mes or getattr(data_tx, "year", None) != ano:
+            continue
+
+        cat = (getattr(tx, "categoria", None) or "Sem categoria").strip() or "Sem categoria"
+        valor = float(getattr(tx, "valor", 0.0) or 0.0)
+        gastos_por_categoria[cat] = round(gastos_por_categoria.get(cat, 0.0) + valor, 2)
+
+    categorias_ordenadas = sorted(set(limites_por_categoria.keys()) | set(gastos_por_categoria.keys()))
+    resumo = []
+    for cat in categorias_ordenadas:
+        limite = limites_por_categoria.get(cat, 0.0)
+        gasto = gastos_por_categoria.get(cat, 0.0)
+        restante = round(limite - gasto, 2)
+        percentual = (
+            round((gasto / limite) * 100.0, 2)
+            if limite > 0
+            else (100.0 if gasto > 0 else 0.0)
+        )
+        resumo.append(
+            {
+                "categoria": cat,
+                "limite": limite,
+                "gasto": gasto,
+                "restante": restante,
+                "percentual": percentual,
+                "estourou": gasto > limite if limite > 0 else gasto > 0,
+            }
+        )
+
+    return resumo

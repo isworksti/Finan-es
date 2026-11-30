@@ -67,6 +67,7 @@ class Transacao(Base):
     id = Column(Integer, primary_key=True, index=True)
     descricao = Column(String(255), nullable=False)
     valor = Column(Float, nullable=False)
+    categoria = Column(String(80), nullable=True, index=True)
     cartao_id = Column(Integer, ForeignKey("cartoes_credito.id"), nullable=True)
     pago = Column(Boolean, default=True, nullable=False)
     cartao = relationship("CartaoCredito", backref="transacoes")
@@ -92,6 +93,32 @@ class Transacao(Base):
     )
 
     perfil = relationship("Perfil", back_populates="transacoes")
+
+
+class OrcamentoCategoria(Base):
+    """Limite de gasto mensal por categoria para um perfil."""
+
+    __tablename__ = "orcamentos_categoria"
+    __table_args__ = (
+        UniqueConstraint(
+            "perfil_id",
+            "categoria",
+            "mes",
+            "ano",
+            name="uq_orcamento_perfil_cat_mes_ano",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    perfil_id = Column(
+        Integer,
+        ForeignKey("perfis.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    categoria = Column(String(80), nullable=False)
+    mes = Column(Integer, nullable=False)
+    ano = Column(Integer, nullable=False)
+    valor_limite = Column(Float, nullable=False, default=0.0)
 
 class FaturaMensal(Base):
     """Controle de status da fatura de um cartão em um mês/ano.
@@ -130,6 +157,7 @@ class ContaRecorrente(Base):
     )
     descricao = Column(String(255), nullable=False)
     valor = Column(Float, nullable=False)
+    valor_total = Column(Float, nullable=True)
     dia_vencimento = Column(Integer, nullable=False)
     forma_pagamento = Column(String(50), nullable=False, default="PIX")
     # Data de inserção / início (âncora temporal para projeções e parcelamentos)

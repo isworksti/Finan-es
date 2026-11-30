@@ -3,6 +3,8 @@ import flet as ft
 from database.crud import MESES, atualizar_transacao, buscar_cartoes_do_perfil, eh_credito
 from utils.date_utils import extrair_data
 from utils.ui_helpers import mostrar_mensagem
+from views.components.dashboard.orcamento_categorias import CATEGORIAS_PADRAO
+
 
 class EditarTransacaoDialog(ft.AlertDialog):
     def __init__(self, page_ref: ft.Page, perfil_ativo_id, on_sucesso):
@@ -12,22 +14,35 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.transacao_em_edicao_id = None
 
         self.txt_data = ft.TextField(label="Dia", width=75, hint_text="DD")
-        
+
         opts_meses = [ft.dropdown.Option(str(k), text=str(v)) for k, v in MESES]
         self.dropdown_mes = ft.Dropdown(label="Mês da Fatura", options=opts_meses, expand=True)
-        
+
         opts_anos = [ft.dropdown.Option(str(y)) for y in range(2024, 2028)]
         self.dropdown_ano = ft.Dropdown(label="Ano", options=opts_anos, width=110)
 
         self.txt_descricao = ft.TextField(label="Descrição", expand=True)
-        
+
         self.txt_valor = ft.TextField(label="Valor", expand=True, keyboard_type=ft.KeyboardType.NUMBER)
 
         opts_tipos = [ft.dropdown.Option("Entrada"), ft.dropdown.Option("Saída")]
         self.dropdown_tipo = ft.Dropdown(label="Tipo", options=opts_tipos, expand=True)
 
+        opts_categorias = [ft.dropdown.Option(c) for c in CATEGORIAS_PADRAO]
+        self.dropdown_categoria = ft.Dropdown(
+            label="Categoria",
+            options=opts_categorias,
+            value=CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros",
+            expand=True,
+        )
+
         opts_pagto = [ft.dropdown.Option(p) for p in ["Dinheiro", "PIX", "Crédito", "Débito"]]
-        self.dropdown_pagamento = ft.Dropdown(label="Pagamento", options=opts_pagto, expand=True, on_select=self.ao_mudar_forma_pagamento)
+        self.dropdown_pagamento = ft.Dropdown(
+            label="Pagamento",
+            options=opts_pagto,
+            expand=True,
+            on_select=self.ao_mudar_forma_pagamento,
+        )
 
         self.dropdown_cartao = ft.Dropdown(label="Cartão", options=[], expand=True, disabled=True)
 
@@ -42,8 +57,8 @@ class EditarTransacaoDialog(ft.AlertDialog):
                         ft.Row([self.txt_data, self.dropdown_mes, self.dropdown_ano], spacing=10),
                         # Linha 2: Descrição
                         ft.Row([self.txt_descricao]),
-                        # Linha 3: Valor e Tipo dividindo o espaço igualmente
-                        ft.Row([self.txt_valor, self.dropdown_tipo], spacing=10),
+                        # Linha 3: Valor, Tipo e Categoria
+                        ft.Row([self.txt_valor, self.dropdown_tipo, self.dropdown_categoria], spacing=10),
                         # Linha 4: Pagamento e Cartão dividindo o espaço igualmente
                         ft.Row([self.dropdown_pagamento, self.dropdown_cartao], spacing=10),
                     ],
@@ -53,7 +68,12 @@ class EditarTransacaoDialog(ft.AlertDialog):
             ),
             actions=[
                 ft.TextButton("Cancelar", on_click=lambda e: self.fechar()),
-                ft.FilledButton("Salvar", bgcolor=ft.Colors.BLUE_600, color=ft.Colors.WHITE, on_click=self.salvar_edicao),
+                ft.FilledButton(
+                    "Salvar",
+                    bgcolor=ft.Colors.BLUE_600,
+                    color=ft.Colors.WHITE,
+                    on_click=self.salvar_edicao,
+                ),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
@@ -77,6 +97,8 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.carregar_cartoes()
 
         t_data = extrair_data(transacao) or date.today()
+        categoria_atual = getattr(transacao, "categoria", None)
+        categorias_validas = set(CATEGORIAS_PADRAO)
 
         self.txt_data.value = f"{t_data.day:02d}"
         self.dropdown_mes.value = str(t_data.month)
@@ -84,6 +106,11 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.txt_descricao.value = transacao.descricao or ""
         self.txt_valor.value = f"{transacao.valor:.2f}".replace(".", ",")
         self.dropdown_tipo.value = transacao.tipo
+        self.dropdown_categoria.value = (
+            categoria_atual
+            if categoria_atual in categorias_validas
+            else (CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros")
+        )
         self.dropdown_pagamento.value = transacao.forma_pagamento or "PIX"
         self.dropdown_cartao.value = str(transacao.cartao_id) if transacao.cartao_id else None
 
@@ -109,13 +136,19 @@ class EditarTransacaoDialog(ft.AlertDialog):
             dia = int(self.txt_data.value.strip())
             dt = date(ano, mes, dia)
 
-            val = float(self.txt_valor.value.replace("R$", "").replace(" ", "").replace(",", ".").strip())
+            val = float(
+                self.txt_valor.value.replace("R$", "").replace(" ", "").replace(",", ".").strip()
+            )
             desc = self.txt_descricao.value.strip()
 
             if not desc:
                 raise ValueError("Descrição vazia")
 
-            cartao_id = int(self.dropdown_cartao.value) if (eh_credito(self.dropdown_pagamento.value) and self.dropdown_cartao.value) else None
+            cartao_id = (
+                int(self.dropdown_cartao.value)
+                if (eh_credito(self.dropdown_pagamento.value) and self.dropdown_cartao.value)
+                else None
+            )
 
             atualizar_transacao(
                 transacao_id=self.transacao_em_edicao_id,
@@ -125,6 +158,7 @@ class EditarTransacaoDialog(ft.AlertDialog):
                 forma_pagamento=self.dropdown_pagamento.value,
                 data_dt=dt,
                 cartao_id=cartao_id,
+                categoria=self.dropdown_categoria.value,
             )
 
             self.fechar()

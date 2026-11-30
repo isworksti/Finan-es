@@ -11,8 +11,111 @@ class DashboardController:
     def __init__(self, perfil_ativo_id):
         self.perfil_ativo_id = perfil_ativo_id
 
+    @staticmethod
+    def _eh_credito(transacao) -> bool:
+        forma = str(getattr(transacao, "forma_pagamento", "") or "").strip().lower()
+        return forma in ("crédito", "credito")
+
+    def _filtrar_lancamentos_gerais(
+        self, transacoes_todas, mes_sel: int, ano_sel: int, texto_busca: str = "", forma_sel: str = "Todas"
+    ):
+        """Retorna:
+        - transacoes_caixa: entradas/saídas do mês que compõem o fluxo de caixa do dashboard (sem crédito)
+        - transacoes_tabela: lançamentos do mês exibidos na tabela geral (incluindo crédito)
+        """
+        transacoes_caixa = []
+        transacoes_tabela = []
+
+        busca_norm = (texto_busca or "").strip().lower()
+        forma_norm = (forma_sel or "Todas").strip().lower()
+
+        for t in transacoes_todas:
+            dt = getattr(t, "data", None) or getattr(t, "data_dt", None)
+            if not dt or dt.month != mes_sel or dt.year != ano_sel:
+                continue
+
+            eh_cred = self._eh_credito(t)
+            if not eh_cred:
+                transacoes_caixa.append(t)
+
+            forma_t = str(getattr(t, "forma_pagamento", "") or "").strip().lower()
+            if forma_norm not in ("", "todas") and forma_t != forma_norm:
+                continue
+
+            desc_t = str(getattr(t, "descricao", "") or "").lower()
+            if busca_norm and busca_norm not in desc_t:
+                continue
+
+            transacoes_tabela.append(t)
+
+        return transacoes_caixa, transacoes_tabela
+
+    def _calcular_metricas_dashboard(self, perfil_id: int, mes_sel: int, ano_sel: int, transacoes_todas, transacoes_caixa, mapa_cartoes, texto_busca: str):
+        """Calcula KPIs, fatura do mês e renda comprometida exclusivos do Dashboard."""
+        total_entradas = sum(
+            t.valor for t in transacoes_caixa if t.tipo == "Entrada" and getattr(t, "pago", True)
+        )
+        total_saidas = sum(
+            t.valor for t in transacoes_caixa if t.tipo == "Saída" and getattr(t, "pago", True)
+        )
+        saldo_mes = total_entradas - total_saidas
+
+        tc_mes = []
+        busca_norm = (texto_busca or "").strip().lower()
+        for t in transacoes_todas:
+            if not self._eh_credito(t):
+                continue
+
+            t_dt = getattr(t, "data", None) or getattr(t, "data_dt", None)
+            if not t_dt:
+                continue
+
+            dia_fechamento = None
+            if getattr(t, "cartao", None):
+                dia_fechamento = t.cartao.dia_fechamento
+            elif getattr(t, "cartao_id", None) in mapa_cartoes:
+                dia_fechamento = mapa_cartoes[t.cartao_id].dia_fechamento
+
+            mes_fatura, ano_fatura = obter_mes_ano_fatura(t_dt, dia_fechamento, t.tipo)
+            if mes_fatura == mes_sel and ano_fatura == ano_sel:
+                if busca_norm and busca_norm not in str(getattr(t, "descricao", "") or "").lower():
+                    continue
+                tc_mes.append(t)
+
+        compras_cartao_mes = sum(tc.valor for tc in tc_mes if tc.tipo == "Saída")
+        pagamentos_cartao_mes = sum(tc.valor for tc in tc_mes if tc.tipo == "Entrada")
+        fatura_mes_total = max(0.0, compras_cartao_mes - pagamentos_cartao_mes)
+
+        contas_mes = obter_contas_do_mes(perfil_id, mes_sel, ano_sel)
+        total_contas_pagas = sum(c["valor_efetivo"] for c in contas_mes if c["pago"])
+        total_contas_pendentes = sum(c["valor"] for c in contas_mes if not c["pago"])
+
+        renda_mes = sum(
+            t.valor
+            for t in transacoes_todas
+            if (getattr(t, "data", None) or getattr(t, "data_dt", None))
+            and (getattr(t, "data", None) or getattr(t, "data_dt", None)).month == mes_sel
+            and (getattr(t, "data", None) or getattr(t, "data_dt", None)).year == ano_sel
+            and t.tipo == "Entrada"
+            and getattr(t, "pago", True)
+        )
+
+        comprometimento = calcular_renda_comprometida(
+            renda_mes, total_contas_pagas, total_contas_pendentes
+        )
+
+        return {
+            "tc_mes": tc_mes,
+            "total_entradas": total_entradas,
+            "total_saidas": total_saidas,
+            "saldo_mes": saldo_mes,
+            "fatura_mes_total": fatura_mes_total,
+            "contas_mes": contas_mes,
+            "comprometimento": comprometimento,
+        }
+
     def obter_dados_filtrados(self, mes_sel: int, ano_sel: int, texto_busca: str = "", forma_sel: str = "Todas"):
-        """Busca, processa e filtra transações, cartões e KPIs do perfil ativo."""
+        """Busca e organiza os dados do painel e das abas."""
         if not self.perfil_ativo_id[0]:
             return None
 
@@ -21,72 +124,12 @@ class DashboardController:
         mapa_cartoes = {c.id: c for c in cartoes_lista}
         transacoes_todas = buscar_transacoes_do_perfil(perfil_id)
 
-        # 1. Filtro de Lançamentos Gerais
-        transacoes_mes = []
-        for t in transacoes_todas:
-            is_cred = (
-                str(getattr(t, "forma_pagamento", "")).strip().lower() in ["crédito", "credito"]
-                or getattr(t, "cartao_id", None) is not None
-            )
-            if is_cred:
-                continue
+        transacoes_mes, transacoes_tabela_gerais = self._filtrar_lancamentos_gerais(
+            transacoes_todas, mes_sel, ano_sel, texto_busca, forma_sel
+        )
 
-            dt = getattr(t, "data", None) or getattr(t, "data_dt", None)
-            if not dt or dt.month != mes_sel or dt.year != ano_sel:
-                continue
-
-            transacoes_mes.append(t)
-
-        total_entradas = sum(t.valor for t in transacoes_mes if t.tipo == "Entrada" and getattr(t, "pago", True))
-        total_saidas = sum(t.valor for t in transacoes_mes if t.tipo == "Saída" and getattr(t, "pago", True))
-        saldo_mes = total_entradas - total_saidas
-
-        # 2. Filtro de Transações de Cartão de Crédito no Mês
-        tc_mes = []
-        for t in transacoes_todas:
-            is_cred = getattr(t, "forma_pagamento", "") == "Crédito" or getattr(t, "cartao_id", None) is not None
-            if is_cred:
-                t_dt = getattr(t, "data", None) or getattr(t, "data_dt", None)
-                if not t_dt:
-                    continue
-
-                dia_fechamento = None
-                if hasattr(t, "cartao") and t.cartao:
-                    dia_fechamento = t.cartao.dia_fechamento
-                elif getattr(t, "cartao_id", None) in mapa_cartoes:
-                    dia_fechamento = mapa_cartoes[t.cartao_id].dia_fechamento
-
-                mes_fatura, ano_fatura = obter_mes_ano_fatura(t_dt, dia_fechamento, t.tipo)
-
-                if mes_fatura == mes_sel and ano_fatura == ano_sel:
-                    if texto_busca and texto_busca not in str(t.descricao).lower():
-                        continue
-                    tc_mes.append(t)
-
-        compras_cartao_mes = sum(tc.valor for tc in tc_mes if tc.tipo == "Saída")
-        pagamentos_cartao_mes = sum(tc.valor for tc in tc_mes if tc.tipo == "Entrada")
-        fatura_mes_total = max(0.0, compras_cartao_mes - pagamentos_cartao_mes)
-
-        # 3. Contas recorrentes e renda comprometida do mês
-        # (a renda considera todas as entradas pagas do mês, sem os filtros de busca/forma)
-        contas_mes = obter_contas_do_mes(perfil_id, mes_sel, ano_sel)
-        total_contas_pagas = sum(c["valor_efetivo"] for c in contas_mes if c["pago"])
-        total_contas_pendentes = sum(c["valor"] for c in contas_mes if not c["pago"])
-
-        renda_mes = 0.0
-        for t in transacoes_todas:
-            dt = getattr(t, "data", None) or getattr(t, "data_dt", None)
-            if (
-                dt
-                and dt.month == mes_sel
-                and dt.year == ano_sel
-                and t.tipo == "Entrada"
-                and getattr(t, "pago", True)
-            ):
-                renda_mes += t.valor
-
-        comprometimento = calcular_renda_comprometida(
-            renda_mes, total_contas_pagas, total_contas_pendentes
+        metricas_dashboard = self._calcular_metricas_dashboard(
+            perfil_id, mes_sel, ano_sel, transacoes_todas, transacoes_mes, mapa_cartoes, texto_busca
         )
 
         return {
@@ -94,11 +137,6 @@ class DashboardController:
             "mapa_cartoes": mapa_cartoes,
             "transacoes_todas": transacoes_todas,
             "transacoes_mes": transacoes_mes,
-            "tc_mes": tc_mes,
-            "total_entradas": total_entradas,
-            "total_saidas": total_saidas,
-            "saldo_mes": saldo_mes,
-            "fatura_mes_total": fatura_mes_total,
-            "contas_mes": contas_mes,
-            "comprometimento": comprometimento,
+            "transacoes_tabela_gerais": transacoes_tabela_gerais,
+            **metricas_dashboard,
         }
