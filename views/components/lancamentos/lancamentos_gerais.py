@@ -5,6 +5,7 @@ import flet as ft
 
 from database.crud import (
     remover_transacao,
+    remover_transacoes_em_lote,
     salvar_transacao,
     alternar_status_pagamento,
     buscar_cartoes_do_perfil,
@@ -36,8 +37,106 @@ class AbaLancamentosGerais(ft.Container):
         self.extrair_data = extrair_data_func
         self.on_editar_transacao = on_editar_transacao
         self._handler_teclado_anterior = None
+        self.ids_selecionados: set[int] = set()
+        self._ids_visiveis: list[int] = []
 
         self._construir_ui()
+
+    def _atualizar_botao_lote(self):
+        qtd = len(self.ids_selecionados)
+        self.btn_excluir_lote.disabled = qtd == 0
+        self.btn_excluir_lote.text = (
+            f"Excluir selecionados ({qtd})" if qtd > 0 else "Excluir selecionados"
+        )
+        todos_visiveis = (
+            bool(self._ids_visiveis)
+            and all(tid in self.ids_selecionados for tid in self._ids_visiveis)
+        )
+        self.chk_selecionar_todos.value = todos_visiveis
+
+    def _toggle_selecao(self, transacao_id: int, marcado: bool):
+        if marcado:
+            self.ids_selecionados.add(transacao_id)
+        else:
+            self.ids_selecionados.discard(transacao_id)
+        self._atualizar_botao_lote()
+        if self.page_ref:
+            self.page_ref.update()
+
+    def _ao_selecionar_todos(self, e):
+        marcado = bool(e.control.value)
+        if marcado:
+            self.ids_selecionados.update(self._ids_visiveis)
+        else:
+            for tid in self._ids_visiveis:
+                self.ids_selecionados.discard(tid)
+        self._atualizar_botao_lote()
+        if self.page_ref:
+            self.page_ref.update()
+        self.on_atualizar()
+
+    def _fechar_dialogo(self, dialogo: ft.AlertDialog):
+        page = self.page_ref
+        if not page:
+            return
+        if hasattr(page, "close"):
+            page.close(dialogo)
+        else:
+            dialogo.open = False
+            page.update()
+
+    def _executar_exclusao_lote(self, dialogo: ft.AlertDialog | None = None):
+        if dialogo is not None:
+            self._fechar_dialogo(dialogo)
+        if not self.ids_selecionados:
+            return
+
+        removidos = remover_transacoes_em_lote(list(self.ids_selecionados))
+        self.ids_selecionados.clear()
+        self._atualizar_botao_lote()
+        mostrar_mensagem(self.page_ref, f"✅ {removidos} lançamento(s) removido(s)!")
+        self.on_atualizar()
+
+    def _excluir_selecionados(self, _=None):
+        qtd = len(self.ids_selecionados)
+        if qtd == 0:
+            return
+
+        page = self.page_ref
+        if not page:
+            self._executar_exclusao_lote()
+            return
+
+        dialogo = ft.AlertDialog(
+            modal=True,
+            title=ft.Text("Confirmar exclusão em lote"),
+            content=ft.Text(
+                f"Deseja realmente excluir {qtd} lançamento(s) selecionado(s)? "
+                "Essa ação não pode ser desfeita."
+            ),
+            actions=[
+                ft.TextButton(
+                    "Cancelar",
+                    on_click=lambda e: self._fechar_dialogo(dialogo),
+                ),
+                ft.FilledButton(
+                    "Excluir",
+                    icon=ft.Icons.DELETE,
+                    bgcolor=ft.Colors.RED_600,
+                    color=ft.Colors.WHITE,
+                    on_click=lambda e: self._executar_exclusao_lote(dialogo),
+                ),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+
+        if hasattr(page, "open"):
+            page.open(dialogo)
+        else:
+            if dialogo not in page.overlay:
+                page.overlay.append(dialogo)
+            dialogo.open = True
+            page.update()
 
     def _construir_ui(self):
         # ==========================================================
@@ -92,11 +191,23 @@ class AbaLancamentosGerais(ft.Container):
             on_click=self.abrir_formulario,
         )
 
+        self.btn_excluir_lote = ft.FilledButton(
+            "Excluir Varios",
+            icon=ft.Icons.DELETE_SWEEP,
+            height=altura_acao,
+            bgcolor=ft.Colors.RED_400,
+            color=ft.Colors.WHITE,
+            disabled=True,
+            style=ft.ButtonStyle(shape=ft.RoundedRectangleBorder(radius=20)),
+            on_click=self._excluir_selecionados,
+        )
+
         barra_topo = ft.Row(
             [
                 coluna_historico,
                 coluna_pagamento,
                 self.btn_adicionar,
+                self.btn_excluir_lote,
             ],
             spacing=12,
             vertical_alignment=ft.CrossAxisAlignment.END,
@@ -111,7 +222,6 @@ class AbaLancamentosGerais(ft.Container):
             on_click=self.fechar_formulario,
         )
 
-        # Campos básicos (data, descrição, valor, categoria e tipo)
         self.txt_data = ft.TextField(
             label="Dia",
             value=f"{date.today().day:02d}",
@@ -156,7 +266,6 @@ class AbaLancamentosGerais(ft.Container):
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
 
-        # Campos de pagamento, cartão e parcelamento
         self.chk_pago = ft.Checkbox(label="Pago", value=True, visible=True)
         self.dropdown_pagamento = ft.Dropdown(
             label="Pagamento",
@@ -194,7 +303,6 @@ class AbaLancamentosGerais(ft.Container):
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
 
-        # Ação de salvar formulário
         self.btn_salvar = ft.FilledButton(
             "Salvar",
             icon=ft.Icons.SAVE,
@@ -236,10 +344,25 @@ class AbaLancamentosGerais(ft.Container):
         # ==========================================================
         # 3. TABELA DE LANÇAMENTOS E MONTAGEM FINAL
         # ==========================================================
+        self.chk_selecionar_todos = ft.Checkbox(
+            value=False,
+            on_change=self._ao_selecionar_todos,
+        )
         self.tabela = ft.DataTable(
             columns=[
-                ft.DataColumn(ft.Text(c))
-                for c in ["Data", "Descrição", "Tipo", "Status", "Pagamento", "Valor", "Ações"]
+                ft.DataColumn(self.chk_selecionar_todos),
+                *[
+                    ft.DataColumn(ft.Text(c))
+                    for c in [
+                        "Data",
+                        "Descrição",
+                        "Tipo",
+                        "Status",
+                        "Pagamento",
+                        "Valor",
+                        "Ações",
+                    ]
+                ],
             ],
             rows=[],
         )
@@ -474,6 +597,7 @@ class AbaLancamentosGerais(ft.Container):
             pass
 
     def _excluir(self, transacao_id):
+        self.ids_selecionados.discard(transacao_id)
         if remover_transacao(transacao_id):
             mostrar_mensagem(self.page_ref, "✅ Transação removida!")
             self.on_atualizar()
@@ -501,9 +625,14 @@ class AbaLancamentosGerais(ft.Container):
             getattr(t, "valor", None),
         )
 
+    def _extrair_id(self, t) -> int | None:
+        raw_id = t.get("id") if isinstance(t, dict) else getattr(t, "id", None)
+        return int(raw_id) if raw_id is not None else None
+
     def atualizar(self, dados: dict):
         self._carregar_opcoes_cartoes()
         self.tabela.rows = []
+        self._ids_visiveis = []
         if not dados:
             self._atualizar_tabela_seguro()
             return
@@ -541,7 +670,7 @@ class AbaLancamentosGerais(ft.Container):
             vistas.add(chave)
             transacoes_unicas.append(t)
 
-        self.tabela.rows = gerar_linhas_tabela(
+        linhas_base = gerar_linhas_tabela(
             transacoes_unicas,
             self.on_editar_transacao,
             self._excluir,
@@ -550,4 +679,29 @@ class AbaLancamentosGerais(ft.Container):
             modo_cartao=False,
             on_mudar_status_pago_cb=self._ao_mudar_pago,
         )
+
+        linhas_com_selecao = []
+        for t, linha in zip(transacoes_unicas, linhas_base):
+            tid = self._extrair_id(t)
+            if tid is not None:
+                self._ids_visiveis.append(tid)
+                chk = ft.Checkbox(
+                    value=tid in self.ids_selecionados,
+                    on_change=lambda e, item_id=tid: self._toggle_selecao(
+                        item_id, bool(e.control.value)
+                    ),
+                )
+                celula_chk = ft.DataCell(chk)
+            else:
+                celula_chk = ft.DataCell(ft.Container(width=20))
+
+            linhas_com_selecao.append(
+                ft.DataRow(
+                    cells=[celula_chk, *linha.cells],
+                    selected=tid in self.ids_selecionados if tid is not None else False,
+                )
+            )
+
+        self.tabela.rows = linhas_com_selecao
+        self._atualizar_botao_lote()
         self._atualizar_tabela_seguro()

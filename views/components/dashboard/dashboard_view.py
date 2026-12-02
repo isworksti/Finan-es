@@ -15,6 +15,7 @@ from views.dialogs.editar_transacao_dialog import EditarTransacaoDialog
 
 from utils.date_utils import extrair_data
 from utils.ui_helpers import mostrar_mensagem
+from views.dialogs.importar_extrato_dialog import abrir_dialogo_importar_extrato
 
 # Componentes modularizados
 from views.components.dashboard.kpi_cards import criar_linha_kpis
@@ -154,6 +155,11 @@ class DashboardView(ft.Column):
             style=self._obter_estilo_aba(False),
             on_click=lambda e: self.mudar_aba("contas"),
         )
+        self.btn_importar_extrato = ft.OutlinedButton(
+            "Importar Extrato",
+            icon=ft.Icons.UPLOAD_FILE,
+            on_click=self._abrir_importar_extrato,
+        )
 
         # Abas modulares
         self.aba_dashboard = self._criar_aba_dashboard()
@@ -279,12 +285,19 @@ class DashboardView(ft.Column):
             header,
             ft.Row(
                 [
-                    self.btn_tab_dashboard,
-                    self.btn_tab_geral,
-                    self.btn_tab_cartao,
-                    self.btn_tab_contas,
+                    ft.Row(
+                        [
+                            self.btn_tab_dashboard,
+                            self.btn_tab_geral,
+                            self.btn_tab_cartao,
+                            self.btn_tab_contas,
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self.btn_importar_extrato,
                 ],
-                spacing=10,
+                alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
             ft.Divider(),
@@ -483,6 +496,32 @@ class DashboardView(ft.Column):
 
         if getattr(self.chart_limite_cartoes, "page", None):
             self.chart_limite_cartoes.update()
+
+    def _abrir_importar_extrato(self, e=None):
+        perfil_id = (
+            self.perfil_ativo_id[0]
+            if isinstance(self.perfil_ativo_id, list)
+            else self.perfil_ativo_id
+        )
+        if not perfil_id:
+            mostrar_mensagem(self.page_ref, "Selecione um perfil antes de importar extratos.")
+            return
+
+        def _ao_concluir(resultado: dict):
+            msg = (
+                f"Importados: {resultado.get('importados', 0)} | "
+                f"Ignorados: {resultado.get('ignorados', 0)}"
+            )
+            if resultado.get("erros"):
+                msg += f" | Erros: {len(resultado['erros'])}"
+            mostrar_mensagem(self.page_ref, msg)
+            self.carregar_dados()
+
+        abrir_dialogo_importar_extrato(
+            page=self.page_ref,
+            perfil_id=int(perfil_id),
+            on_concluido=_ao_concluir,
+        )
 
     def carregar_perfis_header(self):
         perfis = buscar_todos_perfis()

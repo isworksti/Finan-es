@@ -20,7 +20,12 @@ from services.contas_service import (
     numero_parcela,
 )
 from services.fatura_service import calcular_comprometido  # fatura_service não importa nada de database/
-
+from functools import partial
+from services.importador_historico import (
+    buscar_transacoes_intervalo,
+    confirmar_importacao_extrato,
+    preparar_previa_extrato,
+)
 
 MESES = [
     (str(i), m)
@@ -475,18 +480,84 @@ def excluir_orcamento_categoria(
         return removidos > 0
 
 def listar_orcamentos_mes(perfil_id: int, mes: int, ano: int) -> list[OrcamentoCategoria]:
-    """Lista os orçamentos de categoria de um perfil no mês e ano informados."""
+    """
+    Retorna o orçamento vigente de cada categoria para o mês e ano informados,
+    mantendo o limite dos meses anteriores até que seja alterado ou removido.
+    """
+    alvo_ord = int(ano) * 12 + int(mes)
     with obter_sessao() as db:
-        return (
+        registros = (
+            db.query(OrcamentoCategoria)
+            .filter(OrcamentoCategoria.perfil_id == int(perfil_id))
+            .order_by(
+                OrcamentoCategoria.ano.asc(),
+                OrcamentoCategoria.mes.asc(),
+                OrcamentoCategoria.id.asc(),
+            )
+            .all()
+        )
+
+        vigentes: dict[str, OrcamentoCategoria] = {}
+        for reg in registros:
+            reg_ord = int(reg.ano) * 12 + int(reg.mes)
+            if reg_ord <= alvo_ord:
+                vigentes[reg.categoria] = reg
+
+        return sorted(vigentes.values(), key=lambda x: x.categoria.lower())
+
+
+def excluir_orcamento_categoria(
+    perfil_id: int,
+    categoria: str,
+    mes: int | None = None,
+    ano: int | None = None,
+    limpar_transacoes: bool = False,
+) -> bool:
+    """
+    Remove o orçamento de uma categoria (a partir do mês/ano informado, se passado,
+    ou de todos os meses caso mes/ano sejam None).
+    """
+    categoria_limpa = (categoria or "").strip()
+    if not perfil_id or not categoria_limpa:
+        return False
+
+    with obter_sessao() as db:
+        registros = (
             db.query(OrcamentoCategoria)
             .filter(
                 OrcamentoCategoria.perfil_id == int(perfil_id),
-                OrcamentoCategoria.mes == int(mes),
-                OrcamentoCategoria.ano == int(ano),
+                OrcamentoCategoria.categoria == categoria_limpa,
             )
-            .order_by(OrcamentoCategoria.categoria.asc())
             .all()
         )
+
+        ids_para_remover = []
+        corte_ord = (int(ano) * 12 + int(mes)) if (mes is not None and ano is not None) else None
+
+        for reg in registros:
+            if corte_ord is None:
+                ids_para_remover.append(reg.id)
+            else:
+                reg_ord = int(reg.ano) * 12 + int(reg.mes)
+                if reg_ord >= corte_ord:
+                    ids_para_remover.append(reg.id)
+
+        removidos = 0
+        if ids_para_remover:
+            removidos = (
+                db.query(OrcamentoCategoria)
+                .filter(OrcamentoCategoria.id.in_(ids_para_remover))
+                .delete(synchronize_session=False)
+            )
+
+        if limpar_transacoes:
+            db.query(Transacao).filter(
+                Transacao.perfil_id == int(perfil_id),
+                Transacao.categoria == categoria_limpa,
+            ).update({Transacao.categoria: None}, synchronize_session=False)
+
+        db.commit()
+        return removidos > 0
 
 def buscar_historico_limite(cartao_id: int):
     """
@@ -579,6 +650,20 @@ def buscar_transacoes_do_perfil(perfil_id: int):
             .all()
         )
 
+def remover_transacoes_em_lote(transacao_ids: list[int]) -> int:
+    """Remove múltiplas transações pelo ID e retorna a quantidade removida."""
+    ids_limpos = [int(i) for i in (transacao_ids or []) if i is not None]
+    if not ids_limpos:
+        return 0
+
+    with obter_sessao() as db:
+        removidos = (
+            db.query(Transacao)
+            .filter(Transacao.id.in_(ids_limpos))
+            .delete(synchronize_session=False)
+        )
+        db.commit()
+        return removidos
 
 def buscar_transacoes_cartao_periodo(cartao_id: int, mes: int, ano: int):
     """Retorna as transações vinculadas a um cartão em um mês/ano específico."""
@@ -638,6 +723,46 @@ def salvar_transacao(
             db.add(nova_transacao)
 
         db.commit()
+
+def preparar_importacao_extrato(
+    caminhos_pdfs: list[str],
+    *,
+    perfil_id: int,
+    categoria_padrao: str = "Sem categoria",
+    ignorar_movimentos_internos: bool = True,
+    ordenar_por_data: bool = True,
+    data_inicial=None,
+    data_final=None,
+) -> list[dict]:
+    return preparar_previa_extrato(
+        caminhos_pdfs,
+        perfil_id=perfil_id,
+        buscar_transacoes_fn=lambda pid, d_ini, d_fim: buscar_transacoes_intervalo(
+            pid,
+            d_ini,
+            d_fim,
+            obter_sessao_fn=obter_sessao,
+            modelo_transacao=Transacao,
+        ),
+        categoria_padrao=categoria_padrao,
+        ignorar_movimentos_internos=ignorar_movimentos_internos,
+        ordenar_por_data=ordenar_por_data,
+        data_inicial=data_inicial,
+        data_final=data_final,
+    )
+
+
+def executar_importacao_extrato(
+    itens_previa: list[dict],
+    perfil_id: int,
+    cartao_id: int | None = None,
+) -> dict:
+    return confirmar_importacao_extrato(
+        itens_previa,
+        perfil_id=perfil_id,
+        salvar_transacao_fn=salvar_transacao,
+        cartao_id=cartao_id,
+    )
 
 
 def atualizar_transacao(
@@ -1036,3 +1161,10 @@ def alternar_pagamento_conta(conta_id: int, mes: int, ano: int, pago: bool) -> b
 
         db.commit()
         return True
+
+buscar_fn = partial(
+    buscar_transacoes_intervalo,
+    obter_sessao_fn=obter_sessao,
+    modelo_transacao=Transacao,
+)
+
