@@ -7,7 +7,7 @@ from database.crud import (
     MESES,
     buscar_todos_perfis,
     calcular_limites_cartao,
-    reabrir_fatura_mensal
+    reabrir_fatura_mensal,
 )
 from controllers.dashboard_controller import DashboardController
 from views.dialogs.gestao_cartoes_dialog import GestaoCartoesDialog
@@ -23,7 +23,6 @@ from views.components.contas.contas_recorrentes import AbaContasRecorrentes, Gra
 from views.components.lancamentos.lancamentos_gerais import AbaLancamentosGerais
 from views.components.cartoes.cartao_credito import AbaCartaoCredito
 from views.components.dashboard.orcamento_categorias import PainelOrcamentoCategorias
-
 
 
 def formatar_moeda(val: float) -> str:
@@ -128,6 +127,18 @@ class DashboardView(ft.Column):
             sections_space=2,
             center_space_radius=40,
         )
+        self.chart_poupanca_investimento = fch.PieChart(
+            sections=[],
+            sections_space=2,
+            center_space_radius=36,
+        )
+        self.txt_valor_poupanca_investimento = ft.Text(
+            "Total investido: R$ 0,00",
+            size=13,
+            weight=ft.FontWeight.BOLD,
+            color=ft.Colors.GREEN_400,
+            text_align=ft.TextAlign.CENTER,
+        )
         self.grafico_comprometida = GraficoRendaComprometida(formatar_moeda)
 
         # Botões de navegação entre abas
@@ -199,18 +210,22 @@ class DashboardView(ft.Column):
             self.txt_fatura_total,
         )
 
-        def make_chart_box(title, chart):
+        def make_chart_box(title, chart, rodape_control=None, chart_height=220):
+            itens = [
+                ft.Text(title, size=15, weight=ft.FontWeight.BOLD),
+                ft.Container(
+                    content=chart,
+                    width=300,
+                    height=chart_height,
+                    alignment=ft.Alignment(0, 0),
+                ),
+            ]
+            if rodape_control is not None:
+                itens.append(rodape_control)
+
             return ft.Container(
                 content=ft.Column(
-                    [
-                        ft.Text(title, size=15, weight=ft.FontWeight.BOLD),
-                        ft.Container(
-                            content=chart,
-                            width=300,
-                            height=220,
-                            alignment=ft.Alignment(0, 0),
-                        ),
-                    ],
+                    itens,
                     horizontal_alignment=ft.CrossAxisAlignment.CENTER,
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 ),
@@ -221,11 +236,19 @@ class DashboardView(ft.Column):
                 expand=True,
             )
 
+        box_poupanca_investimento = make_chart_box(
+            "Poupança / Investimento",
+            self.chart_poupanca_investimento,
+            rodape_control=self.txt_valor_poupanca_investimento,
+            chart_height=188,
+        )
+
         graficos_row = ft.Row(
             [
                 make_chart_box("Entradas x Saídas", self.chart_geral),
                 self.grafico_comprometida,
                 make_chart_box("Limite Usado x Total", self.chart_limite_cartoes),
+                box_poupanca_investimento,
             ],
             spacing=15,
             expand=False,
@@ -368,6 +391,7 @@ class DashboardView(ft.Column):
         self._atualizar_kpis(dados)
         self._atualizar_grafico_geral(dados)
         self._atualizar_grafico_limite_cartoes(dados)
+        self._atualizar_grafico_poupanca_investimento(dados, mes_sel, ano_sel)
         if "comprometimento" in dados:
             self.grafico_comprometida.atualizar(dados["comprometimento"])
         self.painel_orcamento.atualizar(mes_sel, ano_sel)
@@ -496,6 +520,136 @@ class DashboardView(ft.Column):
 
         if getattr(self.chart_limite_cartoes, "page", None):
             self.chart_limite_cartoes.update()
+
+    def _converter_data_grafico(self, dt_raw):
+        if dt_raw is None:
+            return None
+        if isinstance(dt_raw, datetime):
+            return dt_raw.date()
+        if isinstance(dt_raw, date):
+            return dt_raw
+        try:
+            convertida = extrair_data(dt_raw)
+            if isinstance(convertida, datetime):
+                return convertida.date()
+            if isinstance(convertida, date):
+                return convertida
+        except Exception:
+            pass
+        if isinstance(dt_raw, str):
+            for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+                try:
+                    return datetime.strptime(dt_raw.strip()[:10], fmt).date()
+                except ValueError:
+                    continue
+        return None
+
+    def _atualizar_grafico_poupanca_investimento(self, dados, mes_sel, ano_sel):
+        categorias_alvo = {
+            "poupança/investimento",
+            "poupanca/investimento",
+            "poupança / investimento",
+            "poupanca / investimento",
+            "investimento",
+            "investimentos",
+        }
+
+        fonte = dados.get("transacoes_todas")
+        if fonte is None:
+            fonte = dados.get("transacoes_mes")
+        if fonte is None:
+            fonte = dados.get("transacoes_tabela_gerais")
+        if fonte is None:
+            fonte = []
+
+        corte_ord = int(ano_sel) * 12 + int(mes_sel)
+        saldos_por_descricao: dict[str, float] = {}
+
+        for t in fonte:
+            cat_raw = t.get("categoria") if isinstance(t, dict) else getattr(t, "categoria", None)
+            cat_norm = str(cat_raw or "").strip().lower()
+            if cat_norm not in categorias_alvo:
+                continue
+
+            dt_raw = t.get("data") if isinstance(t, dict) else getattr(t, "data", None)
+            dt_obj = self._converter_data_grafico(dt_raw)
+            if dt_obj is not None:
+                dt_ord = int(dt_obj.year) * 12 + int(dt_obj.month)
+                if dt_ord > corte_ord:
+                    continue
+
+            desc_raw = t.get("descricao") if isinstance(t, dict) else getattr(t, "descricao", None)
+            desc = str(desc_raw or "").strip() or "Sem descrição"
+
+            valor_raw = t.get("valor") if isinstance(t, dict) else getattr(t, "valor", 0.0)
+            valor = abs(float(valor_raw or 0.0))
+            tipo_raw = t.get("tipo") if isinstance(t, dict) else getattr(t, "tipo", "")
+            tipo_norm = str(tipo_raw or "").strip().lower()
+
+            delta = valor if tipo_norm == "entrada" else -valor
+            saldos_por_descricao[desc] = saldos_por_descricao.get(desc, 0.0) + delta
+
+        total_investido_acumulado = sum(saldos_por_descricao.values())
+        self.txt_valor_poupanca_investimento.value = (
+            f"Total investido: {formatar_moeda(total_investido_acumulado)}"
+        )
+        self.txt_valor_poupanca_investimento.color = (
+            ft.Colors.GREEN_400 if total_investido_acumulado >= 0 else ft.Colors.RED_400
+        )
+
+        fatias_positivas = [
+            (desc, saldo)
+            for desc, saldo in saldos_por_descricao.items()
+            if saldo > 0
+        ]
+        total_fatias = sum(saldo for _, saldo in fatias_positivas)
+
+        paleta = [
+            ft.Colors.BLUE_400,
+            ft.Colors.GREEN_400,
+            ft.Colors.AMBER_400,
+            ft.Colors.PURPLE_400,
+            ft.Colors.CYAN_400,
+            ft.Colors.PINK_400,
+            ft.Colors.TEAL_400,
+            ft.Colors.ORANGE_400,
+        ]
+
+        if total_fatias > 0:
+            secoes = []
+            for idx, (desc, saldo) in enumerate(
+                sorted(fatias_positivas, key=lambda item: item[1], reverse=True)
+            ):
+                perc = (saldo / total_fatias) * 100
+                valor_fmt = formatar_moeda(saldo)
+                cor = paleta[idx % len(paleta)]
+                secoes.append(
+                    fch.PieChartSection(
+                        value=saldo,
+                        title=f"{desc}\n{perc:.1f}%\n{valor_fmt}",
+                        color=cor,
+                        radius=58,
+                        title_style=ft.TextStyle(
+                            size=10, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE
+                        ),
+                    )
+                )
+            self.chart_poupanca_investimento.sections = secoes
+        else:
+            self.chart_poupanca_investimento.sections = [
+                fch.PieChartSection(
+                    value=1.0,
+                    title="Sem dados",
+                    color=ft.Colors.GREY_700,
+                    radius=58,
+                    title_style=ft.TextStyle(size=11, color=ft.Colors.WHITE),
+                )
+            ]
+
+        if getattr(self.txt_valor_poupanca_investimento, "page", None):
+            self.txt_valor_poupanca_investimento.update()
+        if getattr(self.chart_poupanca_investimento, "page", None):
+            self.chart_poupanca_investimento.update()
 
     def _abrir_importar_extrato(self, e=None):
         perfil_id = (

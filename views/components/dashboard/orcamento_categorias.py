@@ -44,16 +44,16 @@ class PainelOrcamentoCategorias(ft.Container):
 
         self.dd_categoria = ft.Dropdown(
             label="Categoria",
-            width=190,
+            width=150,
             options=[ft.dropdown.Option(c) for c in CATEGORIAS_PADRAO],
             value=CATEGORIAS_PADRAO[0],
-            content_padding=ft.Padding(left=12, right=12, top=10, bottom=10),
+            content_padding=ft.Padding(left=0, right=0, top=0, bottom=0),
         )
         self.tf_limite = ft.TextField(
             label="Limite mensal (R$)",
             width=160,
             keyboard_type=ft.KeyboardType.NUMBER,
-            hint_text="Ex: 1200.00",
+            hint_text="R$XXX,x",
             content_padding=ft.Padding(left=12, right=12, top=10, bottom=10),
         )
         self.btn_salvar = ft.FilledButton(

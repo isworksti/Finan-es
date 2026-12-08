@@ -6,6 +6,15 @@ from database.crud import (
 from services.contas_service import calcular_renda_comprometida
 from services.fatura_service import obter_mes_ano_fatura
 
+CATEGORIAS_INVESTIMENTO = {
+    "poupança/investimento",
+    "poupanca/investimento",
+    "poupança / investimento",
+    "poupanca / investimento",
+    "investimento",
+    "investimentos",
+}
+
 
 class DashboardController:
     def __init__(self, perfil_ativo_id):
@@ -16,12 +25,17 @@ class DashboardController:
         forma = str(getattr(transacao, "forma_pagamento", "") or "").strip().lower()
         return forma in ("crédito", "credito")
 
+    @staticmethod
+    def _eh_categoria_investimento(transacao) -> bool:
+        cat = str(getattr(transacao, "categoria", "") or "").strip().lower()
+        return cat in CATEGORIAS_INVESTIMENTO
+
     def _filtrar_lancamentos_gerais(
         self, transacoes_todas, mes_sel: int, ano_sel: int, texto_busca: str = "", forma_sel: str = "Todas"
     ):
         """Retorna:
-        - transacoes_caixa: entradas/saídas do mês que compõem o fluxo de caixa do dashboard (sem crédito)
-        - transacoes_tabela: lançamentos do mês exibidos na tabela geral (incluindo crédito)
+- transacoes_caixa: entradas/saídas do mês que compõem o fluxo de caixa do dashboard (sem crédito)
+- transacoes_tabela: lançamentos do mês exibidos na tabela geral (incluindo crédito)
         """
         transacoes_caixa = []
         transacoes_tabela = []
@@ -50,13 +64,26 @@ class DashboardController:
 
         return transacoes_caixa, transacoes_tabela
 
-    def _calcular_metricas_dashboard(self, perfil_id: int, mes_sel: int, ano_sel: int, transacoes_todas, transacoes_caixa, mapa_cartoes, texto_busca: str):
+    def _calcular_metricas_dashboard(
+        self,
+        perfil_id: int,
+        mes_sel: int,
+        ano_sel: int,
+        transacoes_todas,
+        transacoes_caixa,
+        mapa_cartoes,
+        texto_busca: str,
+    ):
         """Calcula KPIs, fatura do mês e renda comprometida exclusivos do Dashboard."""
+        transacoes_saldo = [
+            t for t in transacoes_caixa if not self._eh_categoria_investimento(t)
+        ]
+
         total_entradas = sum(
-            t.valor for t in transacoes_caixa if t.tipo == "Entrada" and getattr(t, "pago", True)
+            t.valor for t in transacoes_saldo if t.tipo == "Entrada" and getattr(t, "pago", True)
         )
         total_saidas = sum(
-            t.valor for t in transacoes_caixa if t.tipo == "Saída" and getattr(t, "pago", True)
+            t.valor for t in transacoes_saldo if t.tipo == "Saída" and getattr(t, "pago", True)
         )
         saldo_mes = total_entradas - total_saidas
 
@@ -96,6 +123,7 @@ class DashboardController:
             if (getattr(t, "data", None) or getattr(t, "data_dt", None))
             and (getattr(t, "data", None) or getattr(t, "data_dt", None)).month == mes_sel
             and (getattr(t, "data", None) or getattr(t, "data_dt", None)).year == ano_sel
+            and not self._eh_categoria_investimento(t)
             and t.tipo == "Entrada"
             and getattr(t, "pago", True)
         )

@@ -14,6 +14,8 @@ from views.components.dashboard.orcamento_categorias import CATEGORIAS_PADRAO
 from views.components.lancamentos.tabelas_transacoes import gerar_linhas_tabela
 from utils.ui_helpers import mostrar_mensagem
 
+CATEGORIA_POUPANCA_INVESTIMENTO = "Poupança/Investimento"
+
 
 class AbaLancamentosGerais(ft.Container):
     """Aba dedicada aos lançamentos gerais (entradas e saídas)."""
@@ -42,11 +44,29 @@ class AbaLancamentosGerais(ft.Container):
 
         self._construir_ui()
 
+    def _montar_opcoes_categorias(self, categorias_extras: list[str] | None = None) -> list[str]:
+        nomes: list[str] = []
+        for origem in (CATEGORIAS_PADRAO or [], [CATEGORIA_POUPANCA_INVESTIMENTO], categorias_extras or []):
+            for item in origem:
+                limpo = (item or "").strip()
+                if limpo and limpo not in nomes:
+                    nomes.append(limpo)
+        return nomes or ["Outros", CATEGORIA_POUPANCA_INVESTIMENTO]
+
+    def _atualizar_opcoes_categorias(self, categorias_extras: list[str] | None = None):
+        valor_atual = self.dropdown_categoria.value
+        nomes = self._montar_opcoes_categorias(categorias_extras)
+        self.dropdown_categoria.options = [ft.dropdown.Option(n) for n in nomes]
+        if valor_atual in nomes:
+            self.dropdown_categoria.value = valor_atual
+        elif nomes:
+            self.dropdown_categoria.value = nomes[0]
+
     def _atualizar_botao_lote(self):
         qtd = len(self.ids_selecionados)
         self.btn_excluir_lote.disabled = qtd == 0
         self.btn_excluir_lote.text = (
-            f"Excluir selecionados ({qtd})" if qtd > 0 else "Excluir selecionados"
+            f"Excluir Varios ({qtd})" if qtd > 0 else "Excluir Varios"
         )
         todos_visiveis = (
             bool(self._ids_visiveis)
@@ -153,7 +173,7 @@ class AbaLancamentosGerais(ft.Container):
             content_padding=ft.Padding(left=12, right=12, top=0, bottom=0),
             on_change=lambda e: self.on_atualizar(),
         )
-        coluna_historico = ft.Column(
+        self.coluna_historico = ft.Column(
             [
                 ft.Text("Histórico", size=13, weight=ft.FontWeight.BOLD),
                 self.campo_busca,
@@ -173,7 +193,7 @@ class AbaLancamentosGerais(ft.Container):
             value="Todas",
             on_select=lambda e: self.on_atualizar(),
         )
-        coluna_pagamento = ft.Column(
+        self.coluna_pagamento = ft.Column(
             [
                 ft.Text("Pagamento", size=13, weight=ft.FontWeight.BOLD),
                 self.dropdown_forma,
@@ -202,32 +222,36 @@ class AbaLancamentosGerais(ft.Container):
             on_click=self._excluir_selecionados,
         )
 
-        barra_topo = ft.Row(
+        self.barra_topo = ft.Row(
             [
-                coluna_historico,
-                coluna_pagamento,
+                self.coluna_historico,
+                self.coluna_pagamento,
                 self.btn_adicionar,
                 self.btn_excluir_lote,
             ],
-            spacing=12,
+            spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.END,
+            visible=True,
         )
 
         # ==========================================================
-        # 2. FORMULÁRIO DE NOVO LANÇAMENTO (RECOLHÍVEL)
+        # 2. FORMULÁRIO DE NOVO LANÇAMENTO (NO MESMO LUGAR DO TOPO)
         # ==========================================================
         self.btn_fechar = ft.IconButton(
             icon=ft.Icons.CLOSE,
             tooltip="Fechar formulário",
+            width=34,
+            height=34,
+            padding=0,
             on_click=self.fechar_formulario,
         )
 
         self.txt_data = ft.TextField(
             label="Dia",
             value=f"{date.today().day:02d}",
-            width=68,
+            width=66,
             hint_text="DD",
-            text_size=12,
+            text_size=10,
             on_submit=self.salvar,
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
@@ -235,7 +259,7 @@ class AbaLancamentosGerais(ft.Container):
             label="Descrição",
             width=185,
             hint_text="Ex: Mercado, aluguel...",
-            text_size=12,
+            text_size=10,
             on_submit=self.salvar,
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
@@ -243,23 +267,24 @@ class AbaLancamentosGerais(ft.Container):
             label="Valor",
             width=110,
             hint_text="0,00",
-            text_size=12,
+            text_size=10,
             keyboard_type=ft.KeyboardType.NUMBER,
             on_submit=self.salvar,
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
+        categorias_iniciais = self._montar_opcoes_categorias()
         self.dropdown_categoria = ft.Dropdown(
             label="Categoria",
-            width=145,
-            text_size=12,
-            value=CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros",
-            options=[ft.dropdown.Option(c) for c in CATEGORIAS_PADRAO],
+            width=165,
+            text_size=10,
+            value=categorias_iniciais[0] if categorias_iniciais else "Outros",
+            options=[ft.dropdown.Option(c) for c in categorias_iniciais],
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
         self.dropdown_tipo = ft.Dropdown(
             label="Tipo",
-            width=110,
-            text_size=12,
+            width=108,
+            text_size=10,
             value="Saída",
             options=[ft.dropdown.Option(o) for o in ["Entrada", "Saída"]],
             on_select=self._ao_mudar_tipo,
@@ -270,7 +295,7 @@ class AbaLancamentosGerais(ft.Container):
         self.dropdown_pagamento = ft.Dropdown(
             label="Pagamento",
             width=130,
-            text_size=12,
+            text_size=10,
             value="PIX",
             options=[
                 ft.dropdown.Option(o)
@@ -281,8 +306,8 @@ class AbaLancamentosGerais(ft.Container):
         )
         self.dropdown_cartao = ft.Dropdown(
             label="Cartão",
-            width=165,
-            text_size=12,
+            width=155,
+            text_size=10,
             options=[],
             visible=False,
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
@@ -295,8 +320,8 @@ class AbaLancamentosGerais(ft.Container):
         )
         self.dropdown_parcelas = ft.Dropdown(
             label="Parcelas",
-            width=95,
-            text_size=12,
+            width=92,
+            text_size=10,
             value="2",
             options=[ft.dropdown.Option(str(i)) for i in range(2, 25)],
             visible=False,
@@ -306,7 +331,7 @@ class AbaLancamentosGerais(ft.Container):
         self.btn_salvar = ft.FilledButton(
             "Salvar",
             icon=ft.Icons.SAVE,
-            height=42,
+            height=40,
             bgcolor=ft.Colors.BLUE_600,
             color=ft.Colors.WHITE,
             on_click=self.salvar,
@@ -325,6 +350,7 @@ class AbaLancamentosGerais(ft.Container):
                 self.chk_parcelar,
                 self.dropdown_parcelas,
                 self.btn_salvar,
+                self.btn_fechar,
             ],
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
@@ -332,12 +358,9 @@ class AbaLancamentosGerais(ft.Container):
             scroll=ft.ScrollMode.AUTO,
         )
 
-        self.painel_formulario = ft.Column(
-            [
-                ft.Row([self.btn_fechar], alignment=ft.MainAxisAlignment.END),
-                linha_campos,
-            ],
-            spacing=6,
+        self.painel_formulario = ft.Container(
+            content=ft.Column([linha_campos], spacing=0),
+            padding=ft.Padding(top=10, bottom=2, left=0, right=0),
             visible=False,
         )
 
@@ -369,7 +392,7 @@ class AbaLancamentosGerais(ft.Container):
 
         self.content = ft.Column(
             [
-                barra_topo,
+                self.barra_topo,
                 self.painel_formulario,
                 ft.Column(
                     [ft.Row([self.tabela], scroll=ft.ScrollMode.AUTO)],
@@ -436,8 +459,9 @@ class AbaLancamentosGerais(ft.Container):
         return busca, forma
 
     async def abrir_formulario(self, e=None):
+        self.barra_topo.visible = False
         self.painel_formulario.visible = True
-        self.btn_adicionar.visible = False
+        self._atualizar_opcoes_categorias()
         self._atualizar_visibilidade_cartao_e_parcelas()
         self._ativar_atalhos_teclado()
         if self.page_ref:
@@ -446,7 +470,7 @@ class AbaLancamentosGerais(ft.Container):
 
     def fechar_formulario(self, e=None):
         self.painel_formulario.visible = False
-        self.btn_adicionar.visible = True
+        self.barra_topo.visible = True
         self._restaurar_atalhos_teclado()
         if self.page_ref:
             self.page_ref.update()
@@ -517,9 +541,7 @@ class AbaLancamentosGerais(ft.Container):
                 mostrar_mensagem(self.page_ref, "❌ Preencha descrição e um valor maior que zero!")
                 return
 
-            categoria_sel = self.dropdown_categoria.value or (
-                CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros"
-            )
+            categoria_sel = self.dropdown_categoria.value or CATEGORIA_POUPANCA_INVESTIMENTO
             tipo_lanc = self.dropdown_tipo.value or "Saída"
             forma_pgto = self.dropdown_pagamento.value or "PIX"
 
@@ -631,6 +653,7 @@ class AbaLancamentosGerais(ft.Container):
 
     def atualizar(self, dados: dict):
         self._carregar_opcoes_cartoes()
+        self._atualizar_opcoes_categorias()
         self.tabela.rows = []
         self._ids_visiveis = []
         if not dados:
