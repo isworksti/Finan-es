@@ -5,6 +5,26 @@ from utils.date_utils import extrair_data
 from utils.ui_helpers import mostrar_mensagem
 from views.components.dashboard.orcamento_categorias import CATEGORIAS_PADRAO
 
+CATEGORIAS_EXTRA_EDICAO = [
+    "Contas fixas",
+    "Poupança/Investimento",
+]
+
+
+def _montar_opcoes_categoria_edicao(categoria_atual: str | None = None) -> list[str]:
+    nomes: list[str] = []
+    for origem in (CATEGORIAS_PADRAO or [], CATEGORIAS_EXTRA_EDICAO, [categoria_atual]):
+        if isinstance(origem, str):
+            limpo = origem.strip()
+            if limpo and limpo not in nomes:
+                nomes.append(limpo)
+        elif origem:
+            for item in origem:
+                val = str(item or "").strip()
+                if val and val not in nomes:
+                    nomes.append(val)
+    return nomes or ["Outros", "Contas fixas"]
+
 
 class EditarTransacaoDialog(ft.AlertDialog):
     def __init__(self, page_ref: ft.Page, perfil_ativo_id, on_sucesso):
@@ -28,11 +48,12 @@ class EditarTransacaoDialog(ft.AlertDialog):
         opts_tipos = [ft.dropdown.Option("Entrada"), ft.dropdown.Option("Saída")]
         self.dropdown_tipo = ft.Dropdown(label="Tipo", options=opts_tipos, expand=True)
 
-        opts_categorias = [ft.dropdown.Option(c) for c in CATEGORIAS_PADRAO]
+        categorias_iniciais = _montar_opcoes_categoria_edicao()
+        opts_categorias = [ft.dropdown.Option(c) for c in categorias_iniciais]
         self.dropdown_categoria = ft.Dropdown(
             label="Categoria",
             options=opts_categorias,
-            value=CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros",
+            value=categorias_iniciais[0] if categorias_iniciais else "Outros",
             expand=True,
         )
 
@@ -97,8 +118,8 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.carregar_cartoes()
 
         t_data = extrair_data(transacao) or date.today()
-        categoria_atual = getattr(transacao, "categoria", None)
-        categorias_validas = set(CATEGORIAS_PADRAO)
+        categoria_atual = str(getattr(transacao, "categoria", "") or "").strip()
+        opcoes_categoria = _montar_opcoes_categoria_edicao(categoria_atual)
 
         self.txt_data.value = f"{t_data.day:02d}"
         self.dropdown_mes.value = str(t_data.month)
@@ -106,10 +127,11 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.txt_descricao.value = transacao.descricao or ""
         self.txt_valor.value = f"{transacao.valor:.2f}".replace(".", ",")
         self.dropdown_tipo.value = transacao.tipo
+        self.dropdown_categoria.options = [ft.dropdown.Option(c) for c in opcoes_categoria]
         self.dropdown_categoria.value = (
             categoria_atual
-            if categoria_atual in categorias_validas
-            else (CATEGORIAS_PADRAO[0] if CATEGORIAS_PADRAO else "Outros")
+            if categoria_atual in opcoes_categoria
+            else (opcoes_categoria[0] if opcoes_categoria else "Outros")
         )
         self.dropdown_pagamento.value = transacao.forma_pagamento or "PIX"
         self.dropdown_cartao.value = str(transacao.cartao_id) if transacao.cartao_id else None

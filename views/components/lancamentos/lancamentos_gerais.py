@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 import time
 from dateutil.relativedelta import relativedelta
 import flet as ft
@@ -10,11 +10,15 @@ from database.crud import (
     alternar_status_pagamento,
     buscar_cartoes_do_perfil,
 )
-from views.components.dashboard.orcamento_categorias import CATEGORIAS_PADRAO
+from views.components.dashboard.orcamento_categorias import (
+    CATEGORIA_NAO_ALOCADO,
+    CATEGORIAS_PADRAO,
+)
 from views.components.lancamentos.tabelas_transacoes import gerar_linhas_tabela
 from utils.ui_helpers import mostrar_mensagem
 
 CATEGORIA_POUPANCA_INVESTIMENTO = "Poupança/Investimento"
+CATEGORIAS_NOVAS = ["Vestimenta", "Autocuidado", CATEGORIA_NAO_ALOCADO]
 
 
 class AbaLancamentosGerais(ft.Container):
@@ -41,17 +45,27 @@ class AbaLancamentosGerais(ft.Container):
         self._handler_teclado_anterior = None
         self.ids_selecionados: set[int] = set()
         self._ids_visiveis: list[int] = []
+        self._ultimo_dados: dict = {}
+
+        # Estado de ordenação da tabela (índice 1 = "Data", começa do último para o primeiro)
+        self._coluna_ordenacao: int | None = 1
+        self._ordem_ascendente: bool = False
 
         self._construir_ui()
 
     def _montar_opcoes_categorias(self, categorias_extras: list[str] | None = None) -> list[str]:
         nomes: list[str] = []
-        for origem in (CATEGORIAS_PADRAO or [], [CATEGORIA_POUPANCA_INVESTIMENTO], categorias_extras or []):
+        for origem in (
+            CATEGORIAS_PADRAO or [],
+            CATEGORIAS_NOVAS,
+            [CATEGORIA_POUPANCA_INVESTIMENTO],
+            categorias_extras or [],
+        ):
             for item in origem:
                 limpo = (item or "").strip()
                 if limpo and limpo not in nomes:
                     nomes.append(limpo)
-        return nomes or ["Outros", CATEGORIA_POUPANCA_INVESTIMENTO]
+        return nomes or ["Outros", *CATEGORIAS_NOVAS, CATEGORIA_POUPANCA_INVESTIMENTO]
 
     def _atualizar_opcoes_categorias(self, categorias_extras: list[str] | None = None):
         valor_atual = self.dropdown_categoria.value
@@ -158,10 +172,76 @@ class AbaLancamentosGerais(ft.Container):
             dialogo.open = True
             page.update()
 
+    def _campo_transacao(self, t, nome: str, default=None):
+        if isinstance(t, dict):
+            return t.get(nome, default)
+        return getattr(t, nome, default)
+
+    def _normalizar_data_ordenacao(self, dt_raw) -> tuple[int, int, int, int]:
+        if dt_raw is None:
+            return (0, 0, 0, 0)
+        if isinstance(dt_raw, datetime):
+            return (1, dt_raw.year, dt_raw.month, dt_raw.day)
+        if isinstance(dt_raw, date):
+            return (1, dt_raw.year, dt_raw.month, dt_raw.day)
+        if self.extrair_data:
+            try:
+                dt_conv = self.extrair_data(dt_raw)
+                if isinstance(dt_conv, datetime):
+                    return (1, dt_conv.year, dt_conv.month, dt_conv.day)
+                if isinstance(dt_conv, date):
+                    return (1, dt_conv.year, dt_conv.month, dt_conv.day)
+            except Exception:
+                pass
+        if isinstance(dt_raw, str):
+            for fmt in ("%Y-%m-%d", "%d/%m/%Y"):
+                try:
+                    dt_p = datetime.strptime(dt_raw.strip()[:10], fmt).date()
+                    return (1, dt_p.year, dt_p.month, dt_p.day)
+                except ValueError:
+                    continue
+        return (0, 0, 0, 0)
+
+    def _chave_ordenacao(self, t, col_index: int):
+        if col_index == 1:  # Data
+            dt_val = self._campo_transacao(t, "data") or self._campo_transacao(t, "data_dt")
+            return self._normalizar_data_ordenacao(dt_val)
+        if col_index == 2:  # Descrição
+            return str(self._campo_transacao(t, "descricao", "") or "").strip().lower()
+        if col_index == 3:  # Tipo
+            return str(self._campo_transacao(t, "tipo", "") or "").strip().lower()
+        if col_index == 4:  # Status (Pago)
+            pago = bool(self._campo_transacao(t, "pago", True))
+            return 1 if pago else 0
+        if col_index == 5:  # Categoria
+            return str(self._campo_transacao(t, "categoria", "") or "").strip().lower()
+        if col_index == 6:  # Método (forma_pagamento)
+            return str(self._campo_transacao(t, "forma_pagamento", "") or "").strip().lower()
+        if col_index == 7:  # Valor
+            try:
+                return float(self._campo_transacao(t, "valor", 0.0) or 0.0)
+            except (TypeError, ValueError):
+                return 0.0
+        return 0
+
+    def _ao_ordenar_coluna(self, e, col_fallback: int | None = None):
+        col_idx = getattr(e, "column_index", None)
+        if col_idx is None:
+            col_idx = col_fallback
+        if col_idx is None:
+            return
+
+        if self._coluna_ordenacao == col_idx:
+            self._ordem_ascendente = not self._ordem_ascendente
+        else:
+            self._coluna_ordenacao = col_idx
+            self._ordem_ascendente = False
+
+        self.tabela.sort_column_index = self._coluna_ordenacao
+        self.tabela.sort_ascending = self._ordem_ascendente
+        self.atualizar(self._ultimo_dados)
+
     def _construir_ui(self):
-        # ==========================================================
-        # 1. BARRA SUPERIOR (HISTÓRICO, FILTRO DE PAGAMENTO E AÇÃO)
-        # ==========================================================
         altura_busca = 48
         altura_acao = 40
 
@@ -234,9 +314,6 @@ class AbaLancamentosGerais(ft.Container):
             visible=True,
         )
 
-        # ==========================================================
-        # 2. FORMULÁRIO DE NOVO LANÇAMENTO (NO MESMO LUGAR DO TOPO)
-        # ==========================================================
         self.btn_fechar = ft.IconButton(
             icon=ft.Icons.CLOSE,
             tooltip="Fechar formulário",
@@ -364,28 +441,33 @@ class AbaLancamentosGerais(ft.Container):
             visible=False,
         )
 
-        # ==========================================================
-        # 3. TABELA DE LANÇAMENTOS E MONTAGEM FINAL
-        # ==========================================================
         self.chk_selecionar_todos = ft.Checkbox(
             value=False,
             on_change=self._ao_selecionar_todos,
         )
+        colunas_ordenaveis = [
+            "Data",
+            "Descrição",
+            "Tipo",
+            "Status",
+            "Categoria",
+            "Método",
+            "Valor",
+        ]
         self.tabela = ft.DataTable(
+            sort_column_index=self._coluna_ordenacao,
+            sort_ascending=self._ordem_ascendente,
             columns=[
                 ft.DataColumn(self.chk_selecionar_todos),
                 *[
-                    ft.DataColumn(ft.Text(c))
-                    for c in [
-                        "Data",
-                        "Descrição",
-                        "Tipo",
-                        "Status",
-                        "Pagamento",
-                        "Valor",
-                        "Ações",
-                    ]
+                    ft.DataColumn(
+                        ft.Text(c),
+                        numeric=(c == "Valor"),
+                        on_sort=lambda e, idx=i + 1: self._ao_ordenar_coluna(e, idx),
+                    )
+                    for i, c in enumerate(colunas_ordenaveis)
                 ],
+                ft.DataColumn(ft.Text("Ações")),
             ],
             rows=[],
         )
@@ -541,7 +623,7 @@ class AbaLancamentosGerais(ft.Container):
                 mostrar_mensagem(self.page_ref, "❌ Preencha descrição e um valor maior que zero!")
                 return
 
-            categoria_sel = self.dropdown_categoria.value or CATEGORIA_POUPANCA_INVESTIMENTO
+            categoria_sel = self.dropdown_categoria.value or CATEGORIA_NAO_ALOCADO
             tipo_lanc = self.dropdown_tipo.value or "Saída"
             forma_pgto = self.dropdown_pagamento.value or "PIX"
 
@@ -652,6 +734,7 @@ class AbaLancamentosGerais(ft.Container):
         return int(raw_id) if raw_id is not None else None
 
     def atualizar(self, dados: dict):
+        self._ultimo_dados = dados or {}
         self._carregar_opcoes_cartoes()
         self._atualizar_opcoes_categorias()
         self.tabela.rows = []
@@ -693,6 +776,15 @@ class AbaLancamentosGerais(ft.Container):
             vistas.add(chave)
             transacoes_unicas.append(t)
 
+        if self._coluna_ordenacao is not None:
+            transacoes_unicas.sort(
+                key=lambda item: self._chave_ordenacao(item, self._coluna_ordenacao),
+                reverse=not self._ordem_ascendente,
+            )
+
+        self.tabela.sort_column_index = self._coluna_ordenacao
+        self.tabela.sort_ascending = self._ordem_ascendente
+
         linhas_base = gerar_linhas_tabela(
             transacoes_unicas,
             self.on_editar_transacao,
@@ -706,6 +798,14 @@ class AbaLancamentosGerais(ft.Container):
         linhas_com_selecao = []
         for t, linha in zip(transacoes_unicas, linhas_base):
             tid = self._extrair_id(t)
+            cat_texto = str(self._campo_transacao(t, "categoria", "") or "").strip() or CATEGORIA_NAO_ALOCADO
+            celula_categoria = ft.DataCell(
+                ft.Text(cat_texto, size=12, color=ft.Colors.GREY_300)
+            )
+
+            celulas_linha = list(linha.cells)
+            celulas_linha.insert(4, celula_categoria)
+
             if tid is not None:
                 self._ids_visiveis.append(tid)
                 chk = ft.Checkbox(
@@ -720,7 +820,7 @@ class AbaLancamentosGerais(ft.Container):
 
             linhas_com_selecao.append(
                 ft.DataRow(
-                    cells=[celula_chk, *linha.cells],
+                    cells=[celula_chk, *celulas_linha],
                     selected=tid in self.ids_selecionados if tid is not None else False,
                 )
             )

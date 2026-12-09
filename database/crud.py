@@ -442,42 +442,64 @@ def excluir_orcamento_categoria(
     categoria: str,
     mes: int | None = None,
     ano: int | None = None,
-    limpar_transacoes: bool = True,
+    limpar_transacoes: bool = False,
 ) -> bool:
     """
-    Remove o orçamento de uma categoria (do mês/ano informado ou de todos os meses).
-    Se limpar_transacoes=True, define categoria=None nas transações correspondentes
-    para que não fiquem órfãs.
+    Remove o orçamento de uma categoria (a partir do mês/ano informado, se passado,
+    ou de todos os meses caso mes/ano sejam None), comparando o nome sem
+    diferenciar maiúsculas/minúsculas ou espaços extras.
     """
     categoria_limpa = (categoria or "").strip()
     if not perfil_id or not categoria_limpa:
         return False
 
-    with obter_sessao() as db:
-        filtro_orc = [
-            OrcamentoCategoria.perfil_id == int(perfil_id),
-            OrcamentoCategoria.categoria == categoria_limpa,
-        ]
-        if mes is not None and ano is not None:
-            filtro_orc.extend([
-                OrcamentoCategoria.mes == int(mes),
-                OrcamentoCategoria.ano == int(ano),
-            ])
+    cat_alvo_norm = categoria_limpa.casefold()
 
-        removidos = (
+    with obter_sessao() as db:
+        registros = (
             db.query(OrcamentoCategoria)
-            .filter(*filtro_orc)
-            .delete(synchronize_session=False)
+            .filter(OrcamentoCategoria.perfil_id == int(perfil_id))
+            .all()
         )
 
+        corte_ord = (int(ano) * 12 + int(mes)) if (mes is not None and ano is not None) else None
+        ids_para_remover = []
+        nomes_encontrados = set()
+
+        for reg in registros:
+            reg_cat = str(reg.categoria or "").strip()
+            if reg_cat.casefold() != cat_alvo_norm:
+                continue
+
+            nomes_encontrados.add(reg.categoria)
+            if corte_ord is None:
+                ids_para_remover.append(reg.id)
+            else:
+                reg_ord = int(reg.ano) * 12 + int(reg.mes)
+                if reg_ord <= corte_ord:
+                    ids_para_remover.append(reg.id)
+
+        removidos = 0
+        if ids_para_remover:
+            removidos = (
+                db.query(OrcamentoCategoria)
+                .filter(OrcamentoCategoria.id.in_(ids_para_remover))
+                .delete(synchronize_session=False)
+            )
+
         if limpar_transacoes:
-            db.query(Transacao).filter(
-                Transacao.perfil_id == int(perfil_id),
-                Transacao.categoria == categoria_limpa,
-            ).update({Transacao.categoria: None}, synchronize_session=False)
+            transacoes = (
+                db.query(Transacao)
+                .filter(Transacao.perfil_id == int(perfil_id))
+                .all()
+            )
+            for t in transacoes:
+                t_cat = str(getattr(t, "categoria", "") or "").strip()
+                if t_cat.casefold() == cat_alvo_norm or t.categoria in nomes_encontrados:
+                    t.categoria = None
 
         db.commit()
-        return removidos > 0
+        return removidos > 0 or bool(nomes_encontrados and limpar_transacoes)
 
 def listar_orcamentos_mes(perfil_id: int, mes: int, ano: int) -> list[OrcamentoCategoria]:
     """
@@ -505,59 +527,6 @@ def listar_orcamentos_mes(perfil_id: int, mes: int, ano: int) -> list[OrcamentoC
 
         return sorted(vigentes.values(), key=lambda x: x.categoria.lower())
 
-
-def excluir_orcamento_categoria(
-    perfil_id: int,
-    categoria: str,
-    mes: int | None = None,
-    ano: int | None = None,
-    limpar_transacoes: bool = False,
-) -> bool:
-    """
-    Remove o orçamento de uma categoria (a partir do mês/ano informado, se passado,
-    ou de todos os meses caso mes/ano sejam None).
-    """
-    categoria_limpa = (categoria or "").strip()
-    if not perfil_id or not categoria_limpa:
-        return False
-
-    with obter_sessao() as db:
-        registros = (
-            db.query(OrcamentoCategoria)
-            .filter(
-                OrcamentoCategoria.perfil_id == int(perfil_id),
-                OrcamentoCategoria.categoria == categoria_limpa,
-            )
-            .all()
-        )
-
-        ids_para_remover = []
-        corte_ord = (int(ano) * 12 + int(mes)) if (mes is not None and ano is not None) else None
-
-        for reg in registros:
-            if corte_ord is None:
-                ids_para_remover.append(reg.id)
-            else:
-                reg_ord = int(reg.ano) * 12 + int(reg.mes)
-                if reg_ord >= corte_ord:
-                    ids_para_remover.append(reg.id)
-
-        removidos = 0
-        if ids_para_remover:
-            removidos = (
-                db.query(OrcamentoCategoria)
-                .filter(OrcamentoCategoria.id.in_(ids_para_remover))
-                .delete(synchronize_session=False)
-            )
-
-        if limpar_transacoes:
-            db.query(Transacao).filter(
-                Transacao.perfil_id == int(perfil_id),
-                Transacao.categoria == categoria_limpa,
-            ).update({Transacao.categoria: None}, synchronize_session=False)
-
-        db.commit()
-        return removidos > 0
 
 def buscar_historico_limite(cartao_id: int):
     """
