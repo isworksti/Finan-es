@@ -23,6 +23,7 @@ from views.components.contas.contas_recorrentes import AbaContasRecorrentes, Gra
 from views.components.lancamentos.lancamentos_gerais import AbaLancamentosGerais
 from views.components.cartoes.cartao_credito import AbaCartaoCredito
 from views.components.dashboard.orcamento_categorias import PainelOrcamentoCategorias
+from views.components.dashboard.origem_entradas import CardOrigemEntradas
 
 
 def formatar_moeda(val: float) -> str:
@@ -107,6 +108,11 @@ class DashboardView(ft.Column):
             [self.avatar_perfil_header, self.txt_nome_perfil_header],
             spacing=8,
             vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+        self.card_origem_entradas = CardOrigemEntradas(
+            perfil_ativo_id=self.perfil_ativo_id,
+            formatar_moeda_func=formatar_moeda,
+            extrair_data_func=extrair_data,
         )
         self.painel_orcamento = PainelOrcamentoCategorias(
             page_ref=self.page_ref,
@@ -260,6 +266,8 @@ class DashboardView(ft.Column):
                 [
                     cards_kpi,
                     ft.Container(height=15),
+                    self.card_origem_entradas,
+                    ft.Container(height=15),
                     graficos_row,
                     ft.Container(height=15),
                     self.painel_orcamento,
@@ -394,6 +402,14 @@ class DashboardView(ft.Column):
         self._atualizar_grafico_poupanca_investimento(dados, mes_sel, ano_sel)
         if "comprometimento" in dados:
             self.grafico_comprometida.atualizar(dados["comprometimento"])
+
+        fonte_transacoes = dados.get("transacoes_todas")
+        if fonte_transacoes is None:
+            fonte_transacoes = dados.get("transacoes_mes")
+        if fonte_transacoes is None:
+            fonte_transacoes = dados.get("transacoes_tabela_gerais")
+
+        self.card_origem_entradas.atualizar(mes_sel, ano_sel, transacoes=fonte_transacoes)
         self.painel_orcamento.atualizar(mes_sel, ano_sel)
 
     def _obter_periodo(self):

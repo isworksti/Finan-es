@@ -5,7 +5,6 @@ from database.crud import (
     buscar_transacoes_do_perfil,
     excluir_orcamento_categoria,
     listar_orcamentos_mes,
-    obter_contas_do_mes,
     salvar_orcamento_categoria,
 )
 from services.contas_service import calcular_resumo_orcamentos
@@ -25,15 +24,9 @@ CATEGORIAS_PADRAO = [
     "Assinaturas",
     "Vestimenta",
     "Autocuidado",
+    "Contas fixas",
     "Outros",
 ]
-
-CATEGORIAS_CONTAS_FIXAS = {
-    "contas fixas",
-    "conta fixa",
-    "contas recorrentes",
-    "conta recorrente",
-}
 
 CATEGORIAS_NAO_ALOCADAS = {
     "não alocado",
@@ -68,7 +61,14 @@ class PainelOrcamentoCategorias(ft.Container):
         self._ultimo_ano: int | None = None
         self._transacoes_cache: list = []
 
-        opcoes_dd = [*CATEGORIAS_PADRAO, CATEGORIA_NAO_ALOCADO]
+        opcoes_dd = [
+            *CATEGORIAS_PADRAO,
+            *(
+                [CATEGORIA_NAO_ALOCADO]
+                if CATEGORIA_NAO_ALOCADO not in CATEGORIAS_PADRAO
+                else []
+            ),
+        ]
         self.dd_categoria = ft.Dropdown(
             label="Categoria",
             width=165,
@@ -116,10 +116,6 @@ class PainelOrcamentoCategorias(ft.Container):
     @staticmethod
     def _eh_nao_alocado(categoria: str | None) -> bool:
         return str(categoria or "").strip().casefold() in CATEGORIAS_NAO_ALOCADAS
-
-    @staticmethod
-    def _eh_categoria_contas_fixas(categoria: str | None) -> bool:
-        return str(categoria or "").strip().casefold() in CATEGORIAS_CONTAS_FIXAS
 
     def _ao_salvar_limite(self, e):
         perfil_id = self.perfil_ativo_id[0]
@@ -184,67 +180,9 @@ class PainelOrcamentoCategorias(ft.Container):
         else:
             mostrar_mensagem(self.page_ref, "⚠️ Não foi possível excluir a categoria.")
 
-    @staticmethod
-    def _calcular_total_contas_mes(contas_mes: list[dict] | None) -> float:
-        total = 0.0
-        for conta in contas_mes or []:
-            if not isinstance(conta, dict):
-                continue
-            pago = bool(conta.get("pago", False))
-            valor_bruto = conta.get("valor_efetivo") if pago else conta.get("valor", 0.0)
-            if valor_bruto is None:
-                valor_bruto = conta.get("valor", 0.0)
-            try:
-                total += max(0.0, float(valor_bruto or 0.0))
-            except (TypeError, ValueError):
-                continue
-        return total
-
-    def _incorporar_contas_fixas(
-        self, itens: list[dict], perfil_id: int, mes_sel: int, ano_sel: int
+    def _normalizar_itens_nao_alocados(
+        self, itens: list[dict], mes_sel: int, ano_sel: int
     ) -> list[dict]:
-        contas_mes = obter_contas_do_mes(perfil_id, mes_sel, ano_sel)
-        total_contas_fixas = self._calcular_total_contas_mes(contas_mes)
-        if total_contas_fixas <= 0:
-            return itens
-
-        itens_atualizados = []
-        encontrou_contas_fixas = False
-
-        for item in itens:
-            novo_item = dict(item)
-            cat_nome = str(novo_item.get("categoria", "") or "")
-            if self._eh_categoria_contas_fixas(cat_nome):
-                encontrou_contas_fixas = True
-                gasto_atual = float(novo_item.get("gasto", 0.0) or 0.0)
-                limite_atual = float(novo_item.get("limite", 0.0) or 0.0)
-                novo_gasto = gasto_atual + total_contas_fixas
-                novo_restante = limite_atual - novo_gasto
-                novo_percentual = (novo_gasto / limite_atual * 100.0) if limite_atual > 0 else 0.0
-
-                novo_item["gasto"] = novo_gasto
-                novo_item["restante"] = novo_restante
-                novo_item["percentual"] = novo_percentual
-                novo_item["estourou"] = limite_atual > 0 and novo_gasto > limite_atual
-
-            itens_atualizados.append(novo_item)
-
-        if not encontrou_contas_fixas:
-            itens_atualizados.append(
-                {
-                    "categoria": "Contas fixas",
-                    "gasto": total_contas_fixas,
-                    "limite": 0.0,
-                    "restante": -total_contas_fixas,
-                    "percentual": 0.0,
-                    "estourou": False,
-                    "nao_alocado": False,
-                }
-            )
-
-        return itens_atualizados
-
-    def _normalizar_itens_nao_alocados(self, itens: list[dict], mes_sel: int, ano_sel: int) -> list[dict]:
         resultado: list[dict] = []
         gasto_nao_alocado = 0.0
         ja_existe_bloco = False
@@ -257,7 +195,6 @@ class PainelOrcamentoCategorias(ft.Container):
             else:
                 resultado.append(item)
 
-        # Garante que saídas sem categoria / marcadas como Não alocado no mês sejam somadas mesmo se o service não as incluiu
         if not ja_existe_bloco:
             for t in self._transacoes_cache or []:
                 dt_raw = self._campo_transacao(t, "data") or self._campo_transacao(t, "data_dt")
@@ -270,7 +207,9 @@ class PainelOrcamentoCategorias(ft.Container):
                 cat_t = self._campo_transacao(t, "categoria", "")
                 if self._eh_nao_alocado(cat_t):
                     try:
-                        gasto_nao_alocado += abs(float(self._campo_transacao(t, "valor", 0.0) or 0.0))
+                        gasto_nao_alocado += abs(
+                            float(self._campo_transacao(t, "valor", 0.0) or 0.0)
+                        )
                     except (TypeError, ValueError):
                         pass
 
@@ -355,23 +294,6 @@ class PainelOrcamentoCategorias(ft.Container):
             rotulo = f"{desc} ({dt_obj.strftime('%d/%m')})"
             itens_exibicao.append((rotulo, valor))
 
-        if self._eh_categoria_contas_fixas(categoria) and self.perfil_ativo_id[0]:
-            contas_mes = obter_contas_do_mes(self.perfil_ativo_id[0], mes_sel, ano_sel)
-            for conta in contas_mes or []:
-                if not isinstance(conta, dict):
-                    continue
-                nome_conta = str(conta.get("descricao") or conta.get("nome") or "Conta fixa").strip()
-                pago = bool(conta.get("pago", False))
-                valor_bruto = conta.get("valor_efetivo") if pago else conta.get("valor", 0.0)
-                if valor_bruto is None:
-                    valor_bruto = conta.get("valor", 0.0)
-                try:
-                    valor_conta = abs(float(valor_bruto or 0.0))
-                except (TypeError, ValueError):
-                    valor_conta = 0.0
-                status_tag = "Pago" if pago else "Pendente"
-                itens_exibicao.append((f"{nome_conta} ({status_tag})", valor_conta))
-
         return itens_exibicao
 
     def _fechar_detalhes_categoria(self, e=None):
@@ -432,7 +354,7 @@ class PainelOrcamentoCategorias(ft.Container):
                     ft.Row(
                         [
                             ft.Text(
-                                f"{categoria}",
+                                f"Itens — {categoria}",
                                 size=15,
                                 weight=ft.FontWeight.BOLD,
                                 color=ft.Colors.LIGHT_BLUE_300,
@@ -562,7 +484,6 @@ class PainelOrcamentoCategorias(ft.Container):
         self._transacoes_cache = list(transacoes or [])
 
         itens = calcular_resumo_orcamentos(orcamentos, transacoes, mes=mes_sel, ano=ano_sel)
-        itens = self._incorporar_contas_fixas(itens, perfil_id, mes_sel, ano_sel)
         itens = self._normalizar_itens_nao_alocados(itens, mes_sel, ano_sel)
 
         if not itens:

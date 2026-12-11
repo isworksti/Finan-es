@@ -9,6 +9,9 @@ COLUNAS_NOVAS = {
         ("total_parcelas", "INTEGER"),
         ("parcela_inicial", "INTEGER NOT NULL DEFAULT 1"),
     ],
+    "transacoes": [
+        ("comprovante_path", "VARCHAR(500)"),
+    ],
 }
 
 

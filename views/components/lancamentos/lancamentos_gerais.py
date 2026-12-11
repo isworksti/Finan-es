@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from pathlib import Path
 import time
 from dateutil.relativedelta import relativedelta
 import flet as ft
@@ -6,6 +7,7 @@ import flet as ft
 from database.crud import (
     remover_transacao,
     remover_transacoes_em_lote,
+    salvar_comprovante_transacao,
     salvar_transacao,
     alternar_status_pagamento,
     buscar_cartoes_do_perfil,
@@ -15,10 +17,13 @@ from views.components.dashboard.orcamento_categorias import (
     CATEGORIAS_PADRAO,
 )
 from views.components.lancamentos.tabelas_transacoes import gerar_linhas_tabela
+from views.dialogs.visualizar_transacao_dialog import VisualizarTransacaoDialog
 from utils.ui_helpers import mostrar_mensagem
 
 CATEGORIA_POUPANCA_INVESTIMENTO = "Poupança/Investimento"
 CATEGORIAS_NOVAS = ["Vestimenta", "Autocuidado", CATEGORIA_NAO_ALOCADO]
+CATEGORIAS_ENTRADA = ["Pagamento", "Dreadlocks / Manutenção", "Extra"]
+EXTENSOES_COMPROVANTE = ["pdf", "png", "jpg", "jpeg", "webp"]
 
 
 class AbaLancamentosGerais(ft.Container):
@@ -46,14 +51,44 @@ class AbaLancamentosGerais(ft.Container):
         self.ids_selecionados: set[int] = set()
         self._ids_visiveis: list[int] = []
         self._ultimo_dados: dict = {}
+        self._arquivo_comprovante_path: str | None = None
 
         # Estado de ordenação da tabela (índice 1 = "Data", começa do último para o primeiro)
         self._coluna_ordenacao: int | None = 1
         self._ordem_ascendente: bool = False
 
         self._construir_ui()
+        self._configurar_dialogo_visualizacao()
+
+    def _configurar_dialogo_visualizacao(self):
+        self.dialog_visualizar = VisualizarTransacaoDialog(
+            page_ref=self.page_ref,
+            formatar_moeda_func=self.formatar,
+            on_editar_cb=self.on_editar_transacao,
+            on_anexar_cb=self._ao_clicar_anexar_item,
+        )
+        if self.page_ref and self.dialog_visualizar not in self.page_ref.overlay:
+            self.page_ref.overlay.append(self.dialog_visualizar)
+
+    def _abrir_visualizacao_rapida(self, transacao):
+        if hasattr(self, "dialog_visualizar") and self.dialog_visualizar:
+            self.dialog_visualizar.abrir(transacao)
 
     def _montar_opcoes_categorias(self, categorias_extras: list[str] | None = None) -> list[str]:
+        tipo_atual = (
+            getattr(self, "dropdown_tipo", None).value
+            if getattr(self, "dropdown_tipo", None) is not None
+            else "Saída"
+        )
+        if tipo_atual == "Entrada":
+            nomes_entrada: list[str] = []
+            for origem in (CATEGORIAS_ENTRADA, categorias_extras or []):
+                for item in origem:
+                    limpo = (item or "").strip()
+                    if limpo and limpo not in nomes_entrada:
+                        nomes_entrada.append(limpo)
+            return nomes_entrada or list(CATEGORIAS_ENTRADA)
+
         nomes: list[str] = []
         for origem in (
             CATEGORIAS_PADRAO or [],
@@ -75,6 +110,66 @@ class AbaLancamentosGerais(ft.Container):
             self.dropdown_categoria.value = valor_atual
         elif nomes:
             self.dropdown_categoria.value = nomes[0]
+
+    def _definir_comprovante_novo(self, caminho: str | None):
+        self._arquivo_comprovante_path = caminho
+        if caminho:
+            self.txt_arquivo_anexo.value = Path(caminho).name
+            self.txt_arquivo_anexo.visible = True
+            self.btn_anexar_novo.text = "Trocar"
+        else:
+            self.txt_arquivo_anexo.value = ""
+            self.txt_arquivo_anexo.visible = False
+            self.btn_anexar_novo.text = "Anexar"
+
+        if self.page_ref:
+            self.page_ref.update()
+
+    async def _escolher_comprovante_novo(self, e=None):
+        arquivos = await self._file_picker.pick_files(
+            dialog_title="Selecionar comprovante (PDF ou imagem)",
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=EXTENSOES_COMPROVANTE,
+            allow_multiple=False,
+        )
+        if arquivos:
+            caminho = getattr(arquivos[0], "path", None)
+            if caminho:
+                self._definir_comprovante_novo(caminho)
+
+    def _ao_clicar_anexar_item(self, transacao_id: int):
+        if self.page_ref and transacao_id:
+            self.page_ref.run_task(self._anexar_em_transacao_existente, transacao_id)
+
+    async def _anexar_em_transacao_existente(self, transacao_id: int):
+        if not transacao_id:
+            return
+        arquivos = await self._file_picker.pick_files(
+            dialog_title="Selecionar comprovante (PDF ou imagem)",
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=EXTENSOES_COMPROVANTE,
+            allow_multiple=False,
+        )
+        if not arquivos:
+            return
+
+        caminho = getattr(arquivos[0], "path", None)
+        if not caminho:
+            mostrar_mensagem(self.page_ref, "⚠️ Não foi possível ler o caminho do arquivo.")
+            return
+
+        try:
+            salvo = salvar_comprovante_transacao(
+                transacao_id=int(transacao_id),
+                caminho_arquivo=caminho,
+            )
+            if salvo:
+                mostrar_mensagem(self.page_ref, "✅ Comprovante anexado ao lançamento!")
+                self.on_atualizar()
+            else:
+                mostrar_mensagem(self.page_ref, "⚠️ Não foi possível anexar o comprovante.")
+        except Exception as ex:
+            mostrar_mensagem(self.page_ref, f"❌ {ex}")
 
     def _atualizar_botao_lote(self):
         qtd = len(self.ids_selecionados)
@@ -245,6 +340,13 @@ class AbaLancamentosGerais(ft.Container):
         altura_busca = 48
         altura_acao = 40
 
+        self._file_picker = ft.FilePicker()
+        if self.page_ref and hasattr(self.page_ref, "services"):
+            if self._file_picker not in self.page_ref.services:
+                self.page_ref.services.append(self._file_picker)
+        elif self.page_ref and self._file_picker not in self.page_ref.overlay:
+            self.page_ref.overlay.append(self._file_picker)
+
         self.campo_busca = ft.TextField(
             hint_text="Buscar",
             text_size=12,
@@ -349,15 +451,6 @@ class AbaLancamentosGerais(ft.Container):
             on_submit=self.salvar,
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
-        categorias_iniciais = self._montar_opcoes_categorias()
-        self.dropdown_categoria = ft.Dropdown(
-            label="Categoria",
-            width=165,
-            text_size=10,
-            value=categorias_iniciais[0] if categorias_iniciais else "Outros",
-            options=[ft.dropdown.Option(c) for c in categorias_iniciais],
-            content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
-        )
         self.dropdown_tipo = ft.Dropdown(
             label="Tipo",
             width=108,
@@ -365,6 +458,15 @@ class AbaLancamentosGerais(ft.Container):
             value="Saída",
             options=[ft.dropdown.Option(o) for o in ["Entrada", "Saída"]],
             on_select=self._ao_mudar_tipo,
+            content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
+        )
+        categorias_iniciais = self._montar_opcoes_categorias()
+        self.dropdown_categoria = ft.Dropdown(
+            label="Categoria",
+            width=185,
+            text_size=10,
+            value=categorias_iniciais[0] if categorias_iniciais else "Outros",
+            options=[ft.dropdown.Option(c) for c in categorias_iniciais],
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
 
@@ -405,6 +507,22 @@ class AbaLancamentosGerais(ft.Container):
             content_padding=ft.Padding(left=10, right=10, top=10, bottom=10),
         )
 
+        self.btn_anexar_novo = ft.OutlinedButton(
+            "Anexar",
+            icon=ft.Icons.ATTACH_FILE,
+            height=40,
+            tooltip="Anexar comprovante (PDF ou imagem)",
+            on_click=self._escolher_comprovante_novo,
+        )
+        self.txt_arquivo_anexo = ft.Text(
+            "",
+            size=10,
+            color=ft.Colors.LIGHT_BLUE_300,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+            visible=False,
+        )
+
         self.btn_salvar = ft.FilledButton(
             "Salvar",
             icon=ft.Icons.SAVE,
@@ -426,6 +544,8 @@ class AbaLancamentosGerais(ft.Container):
                 self.dropdown_cartao,
                 self.chk_parcelar,
                 self.dropdown_parcelas,
+                self.btn_anexar_novo,
+                self.txt_arquivo_anexo,
                 self.btn_salvar,
                 self.btn_fechar,
             ],
@@ -553,6 +673,7 @@ class AbaLancamentosGerais(ft.Container):
     def fechar_formulario(self, e=None):
         self.painel_formulario.visible = False
         self.barra_topo.visible = True
+        self._definir_comprovante_novo(None)
         self._restaurar_atalhos_teclado()
         if self.page_ref:
             self.page_ref.update()
@@ -562,6 +683,7 @@ class AbaLancamentosGerais(ft.Container):
         self.chk_pago.visible = eh_saida
         if not eh_saida:
             self.chk_pago.value = True
+        self._atualizar_opcoes_categorias()
         self._atualizar_visibilidade_cartao_e_parcelas()
         if self.page_ref:
             self.page_ref.update()
@@ -623,8 +745,11 @@ class AbaLancamentosGerais(ft.Container):
                 mostrar_mensagem(self.page_ref, "❌ Preencha descrição e um valor maior que zero!")
                 return
 
-            categoria_sel = self.dropdown_categoria.value or CATEGORIA_NAO_ALOCADO
             tipo_lanc = self.dropdown_tipo.value or "Saída"
+            categoria_padrao_tipo = (
+                CATEGORIAS_ENTRADA[0] if tipo_lanc == "Entrada" else CATEGORIA_NAO_ALOCADO
+            )
+            categoria_sel = self.dropdown_categoria.value or categoria_padrao_tipo
             forma_pgto = self.dropdown_pagamento.value or "PIX"
 
             cartao_id = None
@@ -643,6 +768,7 @@ class AbaLancamentosGerais(ft.Container):
             )
             qtd_parcelas = int(self.dropdown_parcelas.value or 2) if parcelado else 1
 
+            transacoes_criadas = []
             if qtd_parcelas > 1:
                 valor_base = round(val / qtd_parcelas, 2)
                 soma_anteriores = 0.0
@@ -654,7 +780,7 @@ class AbaLancamentosGerais(ft.Container):
                         valor_parcela = round(val - soma_anteriores, 2)
 
                     dt_parcela = dt + relativedelta(months=idx - 1)
-                    salvar_transacao(
+                    criada = salvar_transacao(
                         descricao=f"{desc} ({idx}/{qtd_parcelas})",
                         valor=valor_parcela,
                         tipo=tipo_lanc,
@@ -664,8 +790,10 @@ class AbaLancamentosGerais(ft.Container):
                         cartao_id=cartao_id,
                         categoria=categoria_sel,
                     )
+                    if criada:
+                        transacoes_criadas.append(criada)
             else:
-                salvar_transacao(
+                criada = salvar_transacao(
                     descricao=desc,
                     valor=val,
                     tipo=tipo_lanc,
@@ -675,6 +803,30 @@ class AbaLancamentosGerais(ft.Container):
                     cartao_id=cartao_id,
                     categoria=categoria_sel,
                 )
+                if criada:
+                    transacoes_criadas.append(criada)
+
+            comprovante_pendente = self._arquivo_comprovante_path
+            self._definir_comprovante_novo(None)
+
+            if comprovante_pendente and transacoes_criadas:
+                primeira_tx = transacoes_criadas[0]
+                tx_id = (
+                    primeira_tx.get("id")
+                    if isinstance(primeira_tx, dict)
+                    else getattr(primeira_tx, "id", None)
+                )
+                if tx_id:
+                    try:
+                        salvar_comprovante_transacao(
+                            transacao_id=int(tx_id),
+                            caminho_arquivo=comprovante_pendente,
+                        )
+                    except Exception as ex_anexo:
+                        mostrar_mensagem(
+                            self.page_ref,
+                            f"⚠️ Lançamento salvo, mas houve erro no anexo: {ex_anexo}",
+                        )
 
             self.txt_descricao.value = ""
             self.txt_valor.value = ""
@@ -793,12 +945,17 @@ class AbaLancamentosGerais(ft.Container):
             self.formatar,
             modo_cartao=False,
             on_mudar_status_pago_cb=self._ao_mudar_pago,
+            on_anexar_cb=self._ao_clicar_anexar_item,
+            on_visualizar_cb=self._abrir_visualizacao_rapida,
         )
 
         linhas_com_selecao = []
         for t, linha in zip(transacoes_unicas, linhas_base):
             tid = self._extrair_id(t)
-            cat_texto = str(self._campo_transacao(t, "categoria", "") or "").strip() or CATEGORIA_NAO_ALOCADO
+            cat_texto = (
+                str(self._campo_transacao(t, "categoria", "") or "").strip()
+                or CATEGORIA_NAO_ALOCADO
+            )
             celula_categoria = ft.DataCell(
                 ft.Text(cat_texto, size=12, color=ft.Colors.GREY_300)
             )

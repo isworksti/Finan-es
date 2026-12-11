@@ -3,27 +3,66 @@ import flet as ft
 from database.crud import MESES, atualizar_transacao, buscar_cartoes_do_perfil, eh_credito
 from utils.date_utils import extrair_data
 from utils.ui_helpers import mostrar_mensagem
-from views.components.dashboard.orcamento_categorias import CATEGORIAS_PADRAO
+from views.components.dashboard.orcamento_categorias import (
+    CATEGORIA_NAO_ALOCADO,
+    CATEGORIAS_PADRAO,
+)
 
 CATEGORIAS_EXTRA_EDICAO = [
-    "Contas fixas",
+    "Vestimenta",
+    "Autocuidado",
     "Poupança/Investimento",
+    CATEGORIA_NAO_ALOCADO,
+]
+
+CATEGORIAS_ENTRADA = [
+    "Pagamento",
+    "Dreadlocks / Manutenção",
+    "Extra",
 ]
 
 
-def _montar_opcoes_categoria_edicao(categoria_atual: str | None = None) -> list[str]:
+def _montar_opcoes_categoria_edicao(tipo: str | None = "Saída") -> list[str]:
+    tipo_norm = str(tipo or "").strip().casefold()
+    if tipo_norm == "entrada":
+        return list(CATEGORIAS_ENTRADA)
+
     nomes: list[str] = []
-    for origem in (CATEGORIAS_PADRAO or [], CATEGORIAS_EXTRA_EDICAO, [categoria_atual]):
-        if isinstance(origem, str):
-            limpo = origem.strip()
-            if limpo and limpo not in nomes:
-                nomes.append(limpo)
-        elif origem:
-            for item in origem:
-                val = str(item or "").strip()
-                if val and val not in nomes:
-                    nomes.append(val)
-    return nomes or ["Outros", "Contas fixas"]
+    for origem in (CATEGORIAS_PADRAO or [], CATEGORIAS_EXTRA_EDICAO):
+        for item in origem:
+            val = str(item or "").strip()
+            if val and val not in nomes:
+                nomes.append(val)
+    return nomes or ["Outros", "Contas fixas", CATEGORIA_NAO_ALOCADO]
+
+
+def _resolver_categoria_para_tipo(
+    tipo: str | None,
+    categoria_atual: str | None,
+    opcoes: list[str],
+) -> str:
+    tipo_norm = str(tipo or "").strip().casefold()
+    cat_limpa = str(categoria_atual or "").strip()
+
+    if cat_limpa in opcoes:
+        return cat_limpa
+
+    if tipo_norm == "entrada":
+        mapa_entrada = {
+            "dreadlocks/manutenção": "Dreadlocks / Manutenção",
+            "dreadlocks / manutencao": "Dreadlocks / Manutenção",
+            "dreadlocks/manutencao": "Dreadlocks / Manutenção",
+        }
+        mapeada = mapa_entrada.get(cat_limpa.casefold())
+        if mapeada in opcoes:
+            return mapeada
+        return "Extra" if "Extra" in opcoes else opcoes[0]
+
+    if not cat_limpa or cat_limpa.casefold() in {"sem categoria", "nao alocado", "não alocado"}:
+        if CATEGORIA_NAO_ALOCADO in opcoes:
+            return CATEGORIA_NAO_ALOCADO
+
+    return opcoes[0] if opcoes else "Outros"
 
 
 class EditarTransacaoDialog(ft.AlertDialog):
@@ -32,6 +71,8 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.perfil_ativo_id = perfil_ativo_id
         self.on_sucesso = on_sucesso
         self.transacao_em_edicao_id = None
+
+        self.titulo_dialogo = ft.Text("Editar Lançamento", weight=ft.FontWeight.BOLD)
 
         self.txt_data = ft.TextField(label="Dia", width=75, hint_text="DD")
 
@@ -46,9 +87,14 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.txt_valor = ft.TextField(label="Valor", expand=True, keyboard_type=ft.KeyboardType.NUMBER)
 
         opts_tipos = [ft.dropdown.Option("Entrada"), ft.dropdown.Option("Saída")]
-        self.dropdown_tipo = ft.Dropdown(label="Tipo", options=opts_tipos, expand=True)
+        self.dropdown_tipo = ft.Dropdown(
+            label="Tipo",
+            options=opts_tipos,
+            expand=True,
+            on_select=self.ao_mudar_tipo,
+        )
 
-        categorias_iniciais = _montar_opcoes_categoria_edicao()
+        categorias_iniciais = _montar_opcoes_categoria_edicao("Saída")
         opts_categorias = [ft.dropdown.Option(c) for c in categorias_iniciais]
         self.dropdown_categoria = ft.Dropdown(
             label="Categoria",
@@ -68,7 +114,7 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.dropdown_cartao = ft.Dropdown(label="Cartão", options=[], expand=True, disabled=True)
 
         super().__init__(
-            title=ft.Text("Editar Lançamento", weight=ft.FontWeight.BOLD),
+            title=self.titulo_dialogo,
             content=ft.Container(
                 width=450,
                 padding=5,
@@ -105,6 +151,19 @@ class EditarTransacaoDialog(ft.AlertDialog):
         cartoes = buscar_cartoes_do_perfil(self.perfil_ativo_id[0])
         self.dropdown_cartao.options = [ft.dropdown.Option(key=str(c.id), text=c.nome) for c in cartoes]
 
+    def _aplicar_categorias_do_tipo(self, tipo: str | None, categoria_preferida: str | None):
+        opcoes = _montar_opcoes_categoria_edicao(tipo)
+        self.dropdown_categoria.options = [ft.dropdown.Option(c) for c in opcoes]
+        self.dropdown_categoria.value = _resolver_categoria_para_tipo(
+            tipo, categoria_preferida, opcoes
+        )
+
+    def ao_mudar_tipo(self, e=None):
+        categoria_atual = str(self.dropdown_categoria.value or "").strip()
+        self._aplicar_categorias_do_tipo(self.dropdown_tipo.value, categoria_atual)
+        if self.page:
+            self.dropdown_categoria.update()
+
     def ao_mudar_forma_pagamento(self, e=None):
         is_credito = eh_credito(self.dropdown_pagamento.value)
         self.dropdown_cartao.disabled = not is_credito
@@ -118,21 +177,20 @@ class EditarTransacaoDialog(ft.AlertDialog):
         self.carregar_cartoes()
 
         t_data = extrair_data(transacao) or date.today()
+        descricao_atual = str(getattr(transacao, "descricao", "") or "").strip()
+        nome_exibicao = descricao_atual or "Sem descrição"
+        self.titulo_dialogo.value = f'Item: "{nome_exibicao}"'
+
+        tipo_atual = getattr(transacao, "tipo", "Saída") or "Saída"
         categoria_atual = str(getattr(transacao, "categoria", "") or "").strip()
-        opcoes_categoria = _montar_opcoes_categoria_edicao(categoria_atual)
 
         self.txt_data.value = f"{t_data.day:02d}"
         self.dropdown_mes.value = str(t_data.month)
         self.dropdown_ano.value = str(t_data.year)
-        self.txt_descricao.value = transacao.descricao or ""
+        self.txt_descricao.value = descricao_atual
         self.txt_valor.value = f"{transacao.valor:.2f}".replace(".", ",")
-        self.dropdown_tipo.value = transacao.tipo
-        self.dropdown_categoria.options = [ft.dropdown.Option(c) for c in opcoes_categoria]
-        self.dropdown_categoria.value = (
-            categoria_atual
-            if categoria_atual in opcoes_categoria
-            else (opcoes_categoria[0] if opcoes_categoria else "Outros")
-        )
+        self.dropdown_tipo.value = tipo_atual
+        self._aplicar_categorias_do_tipo(tipo_atual, categoria_atual)
         self.dropdown_pagamento.value = transacao.forma_pagamento or "PIX"
         self.dropdown_cartao.value = str(transacao.cartao_id) if transacao.cartao_id else None
 

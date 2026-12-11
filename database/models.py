@@ -70,6 +70,7 @@ class Transacao(Base):
     categoria = Column(String(80), nullable=True, index=True)
     cartao_id = Column(Integer, ForeignKey("cartoes_credito.id"), nullable=True)
     pago = Column(Boolean, default=True, nullable=False)
+    comprovante_path = Column(String(500), nullable=True)
     cartao = relationship("CartaoCredito", backref="transacoes")
 
     tipo = Column(
@@ -119,6 +120,7 @@ class OrcamentoCategoria(Base):
     mes = Column(Integer, nullable=False)
     ano = Column(Integer, nullable=False)
     valor_limite = Column(Float, nullable=False, default=0.0)
+
 
 class FaturaMensal(Base):
     """Controle de status da fatura de um cartão em um mês/ano.
@@ -202,4 +204,3 @@ class PagamentoConta(Base):
     )
 
     conta = relationship("ContaRecorrente", back_populates="pagamentos")
-

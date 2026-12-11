@@ -1,4 +1,8 @@
 from datetime import date, datetime
+from functools import partial
+from pathlib import Path
+import shutil
+import uuid
 from dateutil.relativedelta import relativedelta
 from sqlalchemy import extract
 from sqlalchemy.orm import joinedload
@@ -20,7 +24,6 @@ from services.contas_service import (
     numero_parcela,
 )
 from services.fatura_service import calcular_comprometido  # fatura_service não importa nada de database/
-from functools import partial
 from services.importador_historico import (
     buscar_transacoes_intervalo,
     confirmar_importacao_extrato,
@@ -49,6 +52,8 @@ MESES = [
 ]
 
 MAPA_MESES = {m[1]: int(m[0]) for m in MESES}
+EXTENSOES_COMPROVANTE = {".pdf", ".png", ".jpg", ".jpeg", ".webp"}
+PASTA_RAIZ_PROJETO = Path(__file__).resolve().parent.parent
 
 
 # --- AUXILIARES ---
@@ -142,6 +147,7 @@ def pagar_fatura_mensal(
         db.add(lancamento_saida)
         db.commit()
         return True
+
 
 def eh_credito(forma_pagto) -> bool:
     if not forma_pagto:
@@ -240,6 +246,7 @@ def calcular_limites_cartao(cartao_id: int) -> dict:
             "disponivel": disponivel,
         }
 
+
 def reabrir_fatura_mensal(cartao_id: int, mes: int, ano: int) -> bool:
     """
     Reabre a fatura (mes, ano) do cartão e remove a transação de saída
@@ -277,6 +284,7 @@ def reabrir_fatura_mensal(cartao_id: int, mes: int, ano: int) -> bool:
 
         db.commit()
         return True
+
 
 def criar_novo_cartao(
     nome: str,
@@ -390,6 +398,7 @@ def atualizar_cartao(
         db.commit()
         return True
 
+
 def salvar_orcamento_categoria(
     perfil_id: int,
     categoria: str,
@@ -431,11 +440,13 @@ def salvar_orcamento_categoria(
         db.refresh(orcamento)
         return orcamento
 
+
 def _normalizar_categoria(categoria: str | None) -> str | None:
     if not categoria:
         return None
     limpa = categoria.strip()
     return limpa or None
+
 
 def excluir_orcamento_categoria(
     perfil_id: int,
@@ -500,6 +511,7 @@ def excluir_orcamento_categoria(
 
         db.commit()
         return removidos > 0 or bool(nomes_encontrados and limpar_transacoes)
+
 
 def listar_orcamentos_mes(perfil_id: int, mes: int, ano: int) -> list[OrcamentoCategoria]:
     """
@@ -619,6 +631,7 @@ def buscar_transacoes_do_perfil(perfil_id: int):
             .all()
         )
 
+
 def remover_transacoes_em_lote(transacao_ids: list[int]) -> int:
     """Remove múltiplas transações pelo ID e retorna a quantidade removida."""
     ids_limpos = [int(i) for i in (transacao_ids or []) if i is not None]
@@ -633,6 +646,7 @@ def remover_transacoes_em_lote(transacao_ids: list[int]) -> int:
         )
         db.commit()
         return removidos
+
 
 def buscar_transacoes_cartao_periodo(cartao_id: int, mes: int, ano: int):
     """Retorna as transações vinculadas a um cartão em um mês/ano específico."""
@@ -661,8 +675,10 @@ def salvar_transacao(
     categoria: str = None,
 ):
     """
-    Salva uma ou múltiplas transações (em caso de parcelamento).
+    Salva uma ou múltiplas transações (em caso de parcelamento) e retorna
+    a primeira transação criada.
     """
+    criadas = []
     with obter_sessao() as db:
         if not eh_credito(forma_pagamento):
             cartao_id = None
@@ -690,8 +706,58 @@ def salvar_transacao(
                 cartao_id=cartao_id,
             )
             db.add(nova_transacao)
+            criadas.append(nova_transacao)
 
+        db.flush()
         db.commit()
+        return criadas[0] if criadas else None
+
+
+def salvar_comprovante_transacao(transacao_id: int, caminho_arquivo: str) -> str | None:
+    """
+    Copia o arquivo PDF ou imagem para data/comprovantes/perfil_<id>/
+    e grava o caminho relativo em Transacao.comprovante_path.
+    """
+    if not transacao_id or not caminho_arquivo:
+        return None
+
+    origem = Path(caminho_arquivo)
+    if not origem.is_file():
+        return None
+
+    ext = origem.suffix.lower()
+    if ext not in EXTENSOES_COMPROVANTE:
+        raise ValueError(
+            "Formato inválido. Escolha um arquivo PDF ou imagem (PNG, JPG, JPEG, WEBP)."
+        )
+
+    with obter_sessao() as db:
+        transacao = db.query(Transacao).filter(Transacao.id == int(transacao_id)).first()
+        if not transacao:
+            return None
+
+        pasta_destino = (
+            PASTA_RAIZ_PROJETO / "data" / "comprovantes" / f"perfil_{transacao.perfil_id}"
+        )
+        pasta_destino.mkdir(parents=True, exist_ok=True)
+
+        if getattr(transacao, "comprovante_path", None):
+            antigo = PASTA_RAIZ_PROJETO / transacao.comprovante_path
+            if antigo.is_file():
+                try:
+                    antigo.unlink()
+                except OSError:
+                    pass
+
+        nome_arquivo = f"tx_{transacao.id}_{uuid.uuid4().hex[:8]}{ext}"
+        destino = pasta_destino / nome_arquivo
+        shutil.copy2(origem, destino)
+
+        caminho_relativo = destino.relative_to(PASTA_RAIZ_PROJETO).as_posix()
+        transacao.comprovante_path = caminho_relativo
+        db.commit()
+        return caminho_relativo
+
 
 def preparar_importacao_extrato(
     caminhos_pdfs: list[str],
@@ -764,7 +830,7 @@ def atualizar_transacao(
 
             session.commit()
             return True
-            
+
         return False
 
 
@@ -963,7 +1029,6 @@ def obter_contas_do_mes(perfil_id: int, mes: int, ano: int) -> list:
         return resultado
 
 
-
 def salvar_conta_recorrente(
     descricao: str,
     valor: float,
@@ -1113,6 +1178,7 @@ def alternar_pagamento_conta(conta_id: int, mes: int, ano: int, pago: bool) -> b
                 forma_pagamento=conta.forma_pagamento,
                 data=data_vencimento_no_mes(ano, mes, conta.dia_vencimento),
                 perfil_id=conta.perfil_id,
+                categoria="Contas fixas",
                 pago=True,
             )
             db.add(transacao)
@@ -1131,9 +1197,9 @@ def alternar_pagamento_conta(conta_id: int, mes: int, ano: int, pago: bool) -> b
         db.commit()
         return True
 
+
 buscar_fn = partial(
     buscar_transacoes_intervalo,
     obter_sessao_fn=obter_sessao,
     modelo_transacao=Transacao,
 )
-
